@@ -60,11 +60,38 @@ These are recorded for every run, repeated, and reported with intervals:
 
 - **A wrong label.** It caught a scenario I had mislabelled. The model correctly diagnosed HotROD's route worker pool. The scenario was relabelled from a new pool-size counterfactual, not from the model's answers.
 - **A flawed skill rule.** It exposed a flaw in skill v1. `get_critical_path` returns sections, and frontend's waiting is split across 13 of them, so "largest segment" picks `mysql`. Skill v2 sums self time per span.
-- **A ceiling.** Opus never followed the error-first path, so PASS sits at the ceiling for both arms. The full run's informative measures are process and cost.
+- **A ceiling.** Opus never followed the error-first path, so PASS sits at the ceiling for both arms. This led to adding a smaller model (Haiku) to the full run.
 
 ### Full experiment
 
-[`experiments/latency_skill_claude.toml`](experiments/latency_skill_claude.toml) defines 20 runs × 2 arms × 4 scenarios with skill v2. At the pilot's cost, that is about $21. It has not been run yet.
+There were 320 runs: 20 runs per cell × 2 arms × 4 scenarios, using skill v2, for each of `claude-opus-5-5` ($20.38) and `claude-haiku-5-5` ($0.79). Every run ended in a verdict, and none had a harness error. The per-model reports are [`latency_skill_opus`](results/latency_skill_opus/report.md) and [`latency_skill_haiku`](results/latency_skill_haiku/report.md), and the cross-model table is in [`results/summary.md`](results/summary.md).
+
+| Scenario | Opus PASS A / B | Haiku PASS A / B | Haiku's answer on failure |
+|---|---|---|---|
+| `lock_contention` | 20/20 · 20/20 | 20/20 · 20/20 | — |
+| `lock_contention_ablated` | 20/20 · 20/20 | 20/20 · 20/20 | — |
+| `lock_contention_obfuscated` | 20/20 · 20/20 | 20/20 · 20/20 | — |
+| `route_pool_contention` | 20/20 · 20/20 | **0/20 · 0/20** | `mysql / SQL SELECT`, `slow_dependency` (30/40) |
+
+**The skill did not change correctness for either model** (Fisher p = 1 in all 8 comparisons):
+
+- **Opus is at the ceiling.** It passes every cell without the skill.
+- **Haiku never opened it.** In 0 of 80 arm B runs did it follow the catalog link to `custom/SKILL.md`. Its route-pool failure is the one the skill targets: blaming the longest leaf span instead of the span with the largest self time. But a skill that is never read cannot change the outcome.
+
+**Opus pays for the skill on easy scenarios and saves on the hard one.** It read the skill in 52 of 80 arm B runs.
+
+| Opus, B − A | Tool calls (median) | Input tokens (median) |
+|---|---|---|
+| `lock_contention` | +2 [+1, +2], p = 0.0003 | +10,300 [+4,497, +13,959], p = 0.009 |
+| `lock_contention_ablated` | +2 [+0, +3], p = 0.012 | +15,346 [−259, +22,408], p = 0.009 |
+| `route_pool_contention` | −0 [−2, +0], p = 0.20 | −18,486 [−32,924, −660], p = 0.041 |
+
+Only the `lock_contention` tool-call difference survives a Bonferroni correction over the 8 process tests per model (α = 0.05/8).
+
+**What this means for Jaeger:**
+
+- **Discovery is the bottleneck.** An installation skill is reached only through one link in the built-in catalog. A model that does not follow that link never sees the skill. Haiku never followed it, and Opus followed it in 65% of runs. Listing the installed skills' descriptions in the server instructions would make the `skills_dir` mechanism testable for weaker agents.
+- **The SQL tool's error messages work.** 11% of Haiku's calls failed: 185 `find_traces` errors, mostly a guessed `service_name` column (128) or `ORDER BY` on a trace search (52). Each error names the valid columns, and Haiku recovered every time. Opus made no invalid calls.
 
 ## Upstream contribution
 
@@ -115,7 +142,13 @@ Run the model-free validation (about 1 minute):
 Run the model experiment. It resumes, and writes `report.md` and `scores.csv`:
 
 ```bash
-ANTHROPIC_API_KEY=... .venv/bin/python -m jaeger_eval run experiments/latency_skill_claude.toml
+ANTHROPIC_API_KEY=... .venv/bin/python -m jaeger_eval run experiments/latency_skill_opus.toml
+```
+
+Regenerate the cross-model table from the committed transcripts:
+
+```bash
+.venv/bin/python -m jaeger_eval summary latency_skill_haiku latency_skill_opus
 ```
 
 Re-capture the scenarios from HotROD (optional; overwrites `scenarios/`):
@@ -140,5 +173,5 @@ docs/methodology.md   labels, metrics, statistics, threats to validity
 ## Limitations
 
 - One application and one fault family. A positive result shows that the skill fixes this documented failure mode of the error-first procedure, not that it improves diagnosis in general.
-- The scripted agent validates the measurement pipeline only. All claims about model behaviour wait for the model runs.
+- The scripted agent validates the measurement pipeline only. The model results cover two Claude models at medium effort, one prompt and one scenario capture each. The finding that Haiku never opens the skill also depends on how the built-in catalog is worded at the pinned commit.
 - The HotROD mutex is a well-known example. The obfuscated variant and the route-pool scenario (where the textbook answer is wrong) exist to detect recall, but cannot rule it out.

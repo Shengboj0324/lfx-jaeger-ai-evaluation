@@ -1,0 +1,31 @@
+# Same design as latency_skill_opus.toml on a smaller model.
+# The model, effort and turn limit are fixed across arms; only skills_dir varies.
+name = "latency_skill_haiku"
+runs_per_cell = 20
+seed = 2027
+scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "route_pool_contention"]
+
+[agent]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+effort = "medium"
+max_turns = 25
+max_tokens = 16000
+
+[[arms]]
+name = "A_stock"
+description = "Jaeger at the pinned commit, built-in skills only"
+
+[[arms]]
+name = "B_latency_skill"
+skills_dir = "skills/latency"
+description = "Same binary plus the latency-root-cause installation skill"
+
+# USD per million tokens, used only to report cost. Cache writes are billed at
+# 1.25x input for the 5-minute cache.
+[pricing]
+input = 0.10
+output = 0.50
+cache_read = 0.01
+cache_write = 0.125
+source = "Anthropic list prices for claude-haiku-5-5 (prompts up to 100K tokens) as of 2026-10-06; cache read 0.1x and write 1.25x input"

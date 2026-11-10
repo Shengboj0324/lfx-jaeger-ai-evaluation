@@ -19,6 +19,8 @@ def main() -> None:
     run.add_argument("--repetitions", type=int, help="run only the first N repetitions (pilot)")
     rep = sub.add_parser("report", help="score runs and write report.md and scores.csv")
     rep.add_argument("experiment", help="experiment name or its .toml path")
+    summ = sub.add_parser("summary", help="compare arms across experiments in results/summary.md")
+    summ.add_argument("experiments", nargs="+", help="experiment names")
     args = parser.parse_args()
 
     if args.cmd == "capture":
@@ -34,6 +36,10 @@ def main() -> None:
         from .report import write_report
         name = Path(args.experiment).stem
         print("report:", write_report(RESULTS / name))
+    elif args.cmd == "summary":
+        from .report import write_summary
+        print("summary:", write_summary([Path(e).stem for e in args.experiments], RESULTS,
+                                        "Latency skill: arm comparison across models"))
 
 
 if __name__ == "__main__":

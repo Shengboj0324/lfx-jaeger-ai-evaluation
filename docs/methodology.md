@@ -167,4 +167,62 @@ The pilot ran three repetitions per cell (24 runs) on `claude-opus-5-5` at mediu
 3. **Ceiling.** Every pilot cell passed 3/3 in both arms. In arm A the model never opened `error-root-cause`: given a latency report, it went straight to `jaeger-sql` and the critical path. The error-first trap that motivated the design does not catch this model. In arm B the latency skill was read in only 6 of 12 runs.
 4. **Cost.** The mean was $0.131 per run ($3.14 for 24 runs; $4.30 including the discarded runs). Arm B used more input tokens in every scenario (+3 % to +23 % in means), with intervals that overlap at n = 3.
 
-At the ceiling, PASS cannot separate the arms, so the full experiment's informative outcomes are process and cost: calls, steps to evidence, and tokens. A weaker model may also show a difference in correctness.
+At the ceiling, PASS cannot separate the arms, so the full experiment's informative outcomes are process and cost: calls, steps to evidence, and tokens. A weaker model may also show a difference in correctness, so `claude-haiku-5-5` was added with the same design. Its pricing comes from its own `[pricing]` table.
+
+## 7. Results
+
+The design, run count and tests were fixed before the full runs. There were 160 runs per model and none had a harness error. Each model has a report generated from its transcripts, and the two are combined in `results/summary.md`.
+
+### 7.1 Correctness
+
+Both arms gave identical PASS counts in every cell for both models. Each difference is $0$ pp, with a Newcombe interval of $[-16, +16]$ and Fisher $p = 1$.
+
+| Model | Lock scenarios (3) | `route_pool_contention` |
+|---|---|---|
+| Opus | 20/20 in every cell | 20/20 · 20/20 |
+| Haiku | 20/20 in every cell | 0/20 · 0/20 |
+
+Haiku's route-pool verdicts in the two arms:
+
+| Verdict | A | B |
+|---|---|---|
+| `mysql / SQL SELECT`, `slow_dependency` | 14 | 16 |
+| `frontend / GET /dispatch`, `code_inefficiency` | 4 | 4 |
+| other | 2 | 0 |
+
+The `mysql` answer is the error described in §1.5: the longest leaf span, not the span with the largest $\operatorname{self}(s)$. Skill v2 step 2 rules this answer out.
+
+### 7.2 Exposure
+
+The treatment acts only if the agent reads the skill. The skill is reachable only through the built-in catalog's link to `custom/SKILL.md`.
+
+| Model | Arm B runs that read `custom/latency-root-cause/SKILL.md` |
+|---|---|
+| Opus | 52/80 (65%) |
+| Haiku | 0/80 |
+
+Haiku read `SKILL.md` and `jaeger-sql/SKILL.md` in every run and never followed the link. The Haiku comparison is therefore between two arms that differ only in a file that was never read. It estimates the effect of *installing* the skill, which is zero here, not the effect of *following* it. Comparing Opus runs by whether they read the skill would condition on a post-treatment variable, so no such comparison is reported.
+
+### 7.3 Process and cost (Opus)
+
+| Scenario | Δ median tool calls (95% CI) | MW $p$ | Δ median input tokens (95% CI) | MW $p$ |
+|---|---|---|---|---|
+| `lock_contention` | +2 [+1, +2] | 0.0003 | +10,300 [+4,497, +13,959] | 0.009 |
+| `lock_contention_ablated` | +2 [+0, +3] | 0.012 | +15,346 [−259, +22,408] | 0.009 |
+| `lock_contention_obfuscated` | +0 [−2, +3] | 0.16 | +8,393 [−9,740, +14,780] | 0.81 |
+| `route_pool_contention` | −0 [−2, +0] | 0.20 | −18,486 [−32,924, −660] | 0.041 |
+
+There are 8 process tests per model. With a Bonferroni correction at $\alpha = 0.05/8 = 0.00625$, only the `lock_contention` tool-call difference remains significant. Reading the skill costs about two calls when the answer is easy to find. The route-pool saving is suggestive but not significant after correction. The mean cost per run moves from $0.101 to $0.115 on `lock_contention` and from $0.179 to $0.170 on `route_pool_contention`.
+
+### 7.4 Tool errors
+
+Opus made 0 invalid calls in 1,301. Haiku made 196 in 1,824 (10.7%), almost all in `find_traces`:
+
+| Error | Count |
+|---|---|
+| unknown column `service_name` (the column is `service`) | 128 |
+| `ORDER BY` on a trace search | 52 |
+| malformed trace ID | 10 |
+| other | 6 |
+
+Every SQL error message lists the valid columns or the correct form, and every Haiku run still reached a verdict. These errors do not differ between arms (10.9% vs 10.6%).

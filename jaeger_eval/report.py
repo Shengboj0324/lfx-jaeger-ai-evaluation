@@ -20,10 +20,6 @@ def _pct(k: int, n: int) -> str:
     return f"{k}/{n} ({100 * k / n:.0f}%, {100 * lo:.0f}–{100 * hi:.0f})"
 
 
-def _num(x: float | None, digits: int = 1) -> str:
-    return "–" if x is None else f"{x:,.{digits}f}"
-
-
 def _mean_ci(xs: list[float]) -> str:
     if not xs:
         return "–"
@@ -225,3 +221,50 @@ def write_report(out_dir: Path, title: str = "") -> Path:
     path = out_dir / "report.md"
     path.write_text("\n".join(md) + "\n")
     return path
+
+
+def write_summary(names: list[str], results_root: Path, title: str) -> Path:
+    """One table across experiments (models): the arm comparison per scenario."""
+    head = ["Model", "Scenario", "PASS A", "PASS B", "B − A (95% CI)", "Fisher p",
+            "Tool calls A → B (median)", "Input tokens A → B (mean)", "Cost / run A → B",
+            "B read the skill"]
+    rows, totals = [], []
+    for name in names:
+        run_root = results_root / name / "runs"
+        scores = score_experiment(run_root, SCENARIOS)
+        meta = next(iter(_metadata(run_root).values()))
+        arms = sorted({s.arm for s in scores})
+        base, treat = arms[0], arms[1]
+        scenarios = sorted({s.scenario for s in scores})
+        for sc in scenarios:
+            a = [s for s in scores if s.scenario == sc and s.arm == base]
+            b = [s for s in scores if s.scenario == sc and s.arm == treat]
+            ka, kb = sum(s.passed for s in a), sum(s.passed for s in b)
+            d, lo, hi = stats.newcombe_diff(ka, len(a), kb, len(b))
+            p = stats.fisher_exact(kb, len(b) - kb, ka, len(a) - ka)
+            read = sum(any("latency-root-cause" in x for x in s.skills_read) for s in b)
+            cost = lambda runs: (f"${mean(s.cost_usd for s in runs):.3f}"
+                                 if runs[0].cost_usd is not None else "–")
+            rows.append([
+                meta["model"], sc, f"{ka}/{len(a)}", f"{kb}/{len(b)}",
+                f"{100 * d:+.0f} pp [{100 * lo:+.0f}, {100 * hi:+.0f}]", f"{p:.3g}",
+                f"{median(s.mcp_calls for s in a):.0f} → {median(s.mcp_calls for s in b):.0f}",
+                f"{mean(s.input_tokens for s in a):,.0f} → {mean(s.input_tokens for s in b):,.0f}",
+                f"{cost(a)} → {cost(b)}", f"{read}/{len(b)}",
+            ])
+        calls = {arm: sum(s.mcp_calls for s in scores if s.arm == arm) for arm in arms}
+        invalid = {arm: sum(s.invalid_calls for s in scores if s.arm == arm) for arm in arms}
+        spent = sum(s.cost_usd or 0 for s in scores)
+        totals.append(f"- **{meta['model']}** ({meta.get('effort') or 'default'} effort): "
+                      f"{len(scores)} runs, ${spent:.2f}; invalid calls "
+                      + ", ".join(f"{arm} {invalid[arm]}/{calls[arm]} "
+                                  f"({100 * invalid[arm] / max(calls[arm], 1):.1f}%)" for arm in arms)
+                      + f". Full report: [{name}]({name}/report.md)")
+    md = [f"# {title}", "",
+          "Arm A serves Jaeger's built-in skills; arm B adds the latency-root-cause skill through "
+          "`skills_dir` on the same binary. PASS difference with Newcombe's hybrid score interval "
+          "and a two-sided Fisher exact test.", "",
+          *_table(head, rows), "", *totals, ""]
+    out = results_root / "summary.md"
+    out.write_text("\n".join(md))
+    return out

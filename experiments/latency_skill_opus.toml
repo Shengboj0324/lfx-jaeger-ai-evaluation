@@ -1,6 +1,6 @@
-# Main experiment: does an installation skill for latency change diagnosis?
+# does an installation skill for latency change diagnosis?
 # The model, effort and turn limit are fixed across arms; only skills_dir varies.
-name = "latency_skill_claude"
+name = "latency_skill_opus"
 runs_per_cell = 20
 seed = 2027
 scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "route_pool_contention"]
