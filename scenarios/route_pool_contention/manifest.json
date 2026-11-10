@@ -1,0 +1,115 @@
+{
+  "scenario": "route_pool_contention",
+  "description": "Same load without the DB mutex. Requests now queue for frontend's pool of 3 route workers; mysql is the longest leaf span but is not the cause.",
+  "entry": {
+    "service": "frontend",
+    "operation": "GET /dispatch"
+  },
+  "trace_ids": [
+    "52b7304a78edeca0050c89f080c1f03e",
+    "6411981eaa7a0328a75a2d1c7e55c072",
+    "6cb1c7d609bc4195c39fd2d90eb013c9",
+    "7a81f84289bb5774d8b202a164a8d279",
+    "81fe76da0e0494101efd36f7c443eb7e",
+    "8fe9bf2d0d8a3ed02f55bb3078759dd2",
+    "9a03a648aaeb11e916c1115db7739fb0",
+    "cb5c3b0b61ab11b40f8d85d4bfe3ac7a"
+  ],
+  "source": {
+    "system": "HotROD (examples/hotrod)",
+    "jaeger_commit": "9a67178ab54d5e6b582153ea51de5476b58e6837",
+    "load": "8 concurrent GET /dispatch (customers 123, 392, 731, 567, x2)",
+    "captured": "2026-11-09",
+    "regenerate": "python -m jaeger_eval capture",
+    "hotrod_flags": [
+      "--fix-disable-db-conn-mutex"
+    ]
+  },
+  "label": {
+    "label_derived_from": "capture",
+    "counterfactual": "same load with --fix-route-worker-pool-size=64",
+    "frontend_self_time_ms_pool_3": [
+      307,
+      511,
+      615,
+      673,
+      679,
+      708,
+      711,
+      733
+    ],
+    "frontend_self_time_ms_pool_64": [
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      3
+    ],
+    "max_concurrent_route_calls_pool_3": 3,
+    "max_concurrent_route_calls_pool_64": 38,
+    "client_latency_s_pool_3": [
+      1.14,
+      1.504,
+      1.524,
+      1.664,
+      1.72,
+      1.735,
+      1.752,
+      1.755
+    ],
+    "client_latency_s_pool_64": [
+      0.46,
+      0.498,
+      0.516,
+      0.549,
+      0.613,
+      0.614,
+      0.66,
+      0.662
+    ],
+    "sql_select_ms": [
+      226,
+      258,
+      273,
+      280,
+      286,
+      316,
+      316,
+      376
+    ]
+  },
+  "expected": {
+    "locus": {
+      "service": "frontend",
+      "operation": "GET /dispatch"
+    },
+    "mechanism": {
+      "accept": [
+        "resource_contention"
+      ]
+    },
+    "evidence_span_ids": [
+      "49d47b2499a963c0",
+      "4b0fe133c694f124",
+      "50953fad3efac5e8",
+      "6dd074e9296a864f",
+      "c0acd903e7b0702f",
+      "e712820a09be221c",
+      "f87f47e9065de4a9",
+      "ff0e4461823cbbe5"
+    ],
+    "evidence_markers": []
+  },
+  "decoy": {
+    "services": [
+      "mysql",
+      "redis-manual"
+    ],
+    "operation": "SQL SELECT",
+    "mechanism_class": null,
+    "why_it_is_wrong": "SQL SELECT is the longest leaf span (~0.3 s) and the textbook HotROD answer, but it is flat across requests; the error spans are the same cheap Redis retries as in lock_contention."
+  }
+}

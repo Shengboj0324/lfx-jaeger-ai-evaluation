@@ -3,7 +3,7 @@
 name = "pipeline_validation"
 runs_per_cell = 3
 seed = 7
-scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "no_contention_control"]
+scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "route_pool_contention"]
 
 [agent]
 provider = "scripted"

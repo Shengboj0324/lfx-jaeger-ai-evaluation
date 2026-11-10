@@ -28,7 +28,7 @@ The labels are derived mechanically from a counterfactual capture: the same load
 | `lock_contention` | latency locus has no error status; errors elsewhere are decoys | `mysql / SQL SELECT`, `resource_contention` |
 | `lock_contention_ablated` | span events removed | locus only |
 | `lock_contention_obfuscated` | services renamed | locus `accounts-db / SQL SELECT`, `resource_contention` |
-| `no_contention_control` | same load, no mutex | anything except `resource_contention` |
+| `route_pool_contention` | no mutex; requests queue for frontend's 3 route workers | `frontend / GET /dispatch`, `resource_contention` (not the 0.3 s `mysql` span) |
 
 ## Measurements
 
@@ -52,13 +52,19 @@ These are recorded for every run, repeated, and reported with intervals:
 | `lock_contention` | 0/3 pass, blames the Redis decoy 3/3 | 3/3 pass, evidence reached at call 5 |
 | `lock_contention_ablated` | 0/3 | 3/3 (locus); the lock evidence is never reached, as intended |
 | `lock_contention_obfuscated` | 0/3 | 3/3 |
-| `no_contention_control` | 3/3 | 3/3 |
+| `route_pool_contention` | 0/3 | locus 3/3, mechanism 0/3: a fixed procedure cannot infer a pool from overlapping spans |
 
-Following `error-root-cause` literally leads to the decoy on every latency scenario. In the client transcripts and in Jaeger's server-side counters alike, only one tool call fails: the catalog's link to the optional `custom/SKILL.md`.
+### Claude pilot
 
-### Model experiment
+[`results/latency_skill_claude_pilot/report.md`](results/latency_skill_claude_pilot/report.md) has 24 runs of `claude-opus-5-5` at medium effort, costing $0.131 per run. Every cell passed 3/3 in both arms. The pilot changed the design in three ways ([methodology §6](docs/methodology.md#6-pilot)):
 
-[`experiments/latency_skill_claude.toml`](experiments/latency_skill_claude.toml) runs 20 runs × 2 arms × 4 scenarios with Claude. [`experiments/latency_skill_local.toml`](experiments/latency_skill_local.toml) runs the same design on a local Ollama model. Both are configured but **not yet run**: they need a model provider (an API key or a local model). Results will appear under `results/<experiment>/`.
+- **A wrong label.** It caught a scenario I had mislabelled. The model correctly diagnosed HotROD's route worker pool. The scenario was relabelled from a new pool-size counterfactual, not from the model's answers.
+- **A flawed skill rule.** It exposed a flaw in skill v1. `get_critical_path` returns sections, and frontend's waiting is split across 13 of them, so "largest segment" picks `mysql`. Skill v2 sums self time per span.
+- **A ceiling.** Opus never followed the error-first path, so PASS sits at the ceiling for both arms. The full run's informative measures are process and cost.
+
+### Full experiment
+
+[`experiments/latency_skill_claude.toml`](experiments/latency_skill_claude.toml) defines 20 runs × 2 arms × 4 scenarios with skill v2. At the pilot's cost, that is about $21. It has not been run yet.
 
 ## Upstream contribution
 
@@ -135,4 +141,4 @@ docs/methodology.md   labels, metrics, statistics, threats to validity
 
 - One application and one fault family. A positive result shows that the skill fixes this documented failure mode of the error-first procedure, not that it improves diagnosis in general.
 - The scripted agent validates the measurement pipeline only. All claims about model behaviour wait for the model runs.
-- The HotROD mutex is a well-known example. The obfuscated variant and the control exist to detect recall, but cannot rule it out.
+- The HotROD mutex is a well-known example. The obfuscated variant and the route-pool scenario (where the textbook answer is wrong) exist to detect recall, but cannot rule it out.

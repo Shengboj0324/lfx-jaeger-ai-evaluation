@@ -72,9 +72,13 @@ class SkillFollowingAgent(Agent):
                                       [span["span_id"]])
 
         cp = json.loads(await call("get_critical_path", {"trace_id": slowest}))
-        top = max(cp["segments"], key=lambda s: s["self_time_us"])
+        # Step 2 of the skill: total self time per span across its segments.
+        totals: dict[str, int] = {}
+        for seg in cp["segments"]:
+            totals[seg["span_id"]] = totals.get(seg["span_id"], 0) + seg["self_time_us"]
+        top_id = max(totals, key=totals.get)
         details = json.loads(await call("get_span_details",
-                                        {"trace_id": slowest, "span_ids": [top["span_id"]]}))
+                                        {"trace_id": slowest, "span_ids": [top_id]}))
         span = details["spans"][0]
         events = " ".join(e.get("name", "") for e in span.get("events") or []).lower()
         mechanism = ("resource_contention" if any(h in events for h in LOCK_HINTS)

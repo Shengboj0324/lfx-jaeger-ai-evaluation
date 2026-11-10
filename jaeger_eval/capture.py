@@ -26,6 +26,8 @@ ENTRY = {"service": "frontend", "operation": "GET /dispatch"}
 LOCUS = {"service": "mysql", "operation": "SQL SELECT"}
 LOCK_EVENT = "Waiting for lock behind"
 ROUNDS = 2
+ROUTE_WORKERS = 3   # HotROD's default --fix-route-worker-pool-size
+WIDE_POOL = 64      # large enough that no request waits for a route worker
 EXPECTED_TRACES = len(CUSTOMERS) * ROUNDS
 
 # Host-identifying resource attributes are dropped before anything is committed.
@@ -70,9 +72,25 @@ def _dispatch_traces(doc: dict) -> dict[str, list[otlp.Span]]:
     }
 
 
-def capture(disable_db_mutex: bool) -> tuple[dict, list[float]]:
-    """Run one burst against HotROD and return its dispatch traces (scrubbed)."""
-    with JaegerServer(), HotRod(disable_db_mutex) as hotrod:
+def capture(disable_db_mutex: bool, route_workers: int | None = None,
+            attempts: int = 3) -> tuple[dict, list[float]]:
+    """Run one burst against HotROD and return its dispatch traces (scrubbed).
+
+    HotROD occasionally answers a dispatch with 500 when its simulated Redis
+    failures cluster; such a burst is discarded whole, with fresh processes,
+    so a partial burst never reaches a scenario.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return _capture_once(disable_db_mutex, route_workers)
+        except urllib.error.HTTPError:
+            if attempt == attempts:
+                raise
+    raise AssertionError("unreachable")
+
+
+def _capture_once(disable_db_mutex: bool, route_workers: int | None) -> tuple[dict, list[float]]:
+    with JaegerServer(), HotRod(disable_db_mutex, route_workers) as hotrod:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)
         latencies = hotrod.burst(ROUNDS)
         # HotROD batches its exports; wait until every trace is complete and
@@ -118,7 +136,84 @@ def _write(name: str, doc: dict, manifest: dict) -> None:
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def build(lock: dict, control: dict, lock_lat: list[float], control_lat: list[float]) -> None:
+def _max_concurrency(doc: dict, service: str, operation: str) -> int:
+    """Largest number of matching spans in flight at once, across all traces."""
+    edges = []
+    for s in otlp.spans(doc):
+        if (s.service, s.name) == (service, operation):
+            edges += [(s.start_ns, 1), (s.end_ns, -1)]
+    current = peak = 0
+    for _, step in sorted(edges):
+        current += step
+        peak = max(peak, current)
+    return peak
+
+
+def _root_self_time_ms(doc: dict) -> list[int]:
+    out = []
+    for trace in otlp.by_trace(doc).values():
+        root = otlp.root(trace)
+        out.append(round(otlp.self_time_us(trace)[root.span_id] / 1000))
+    return sorted(out)
+
+
+def _write_route_pool(doc: dict, wide: dict, lat: list[float], wide_lat: list[float],
+                      source: dict) -> None:
+    """Label the no-mutex capture by a second counterfactual: the route worker pool.
+
+    Without the DB mutex, requests still queue: frontend calls `route` through a
+    worker pool of ROUTE_WORKERS, so concurrent requests wait for a free worker.
+    That wait is frontend self time. Widening the pool removes it.
+    """
+    traces = otlp.by_trace(doc)
+    for trace in traces.values():
+        st = otlp.self_time_us(trace)
+        top = next(s for s in trace if s.span_id == max(st, key=st.get))
+        if (top.service, top.name) != (ENTRY["service"], ENTRY["operation"]):
+            raise ValueError(f"route-pool locus is {top.service}/{top.name} in a trace")
+    pooled, widened = _root_self_time_ms(doc), _root_self_time_ms(wide)
+    if min(pooled) <= 10 * max(max(widened), 1):
+        raise ValueError("counterfactual failed: widening the pool must remove frontend waiting")
+    manifest = {
+        "scenario": "route_pool_contention",
+        "description": "Same load without the DB mutex. Requests now queue for frontend's pool of "
+                       f"{ROUTE_WORKERS} route workers; mysql is the longest leaf span but is "
+                       "not the cause.",
+        "entry": ENTRY,
+        "trace_ids": sorted(traces),
+        "source": {**source, "hotrod_flags": ["--fix-disable-db-conn-mutex"]},
+        "label": {
+            "label_derived_from": "capture",
+            "counterfactual": f"same load with --fix-route-worker-pool-size={WIDE_POOL}",
+            "frontend_self_time_ms_pool_3": pooled,
+            f"frontend_self_time_ms_pool_{WIDE_POOL}": widened,
+            "max_concurrent_route_calls_pool_3": _max_concurrency(doc, "route", "GET /route"),
+            f"max_concurrent_route_calls_pool_{WIDE_POOL}": _max_concurrency(wide, "route", "GET /route"),
+            "client_latency_s_pool_3": [round(x, 3) for x in lat],
+            f"client_latency_s_pool_{WIDE_POOL}": [round(x, 3) for x in wide_lat],
+            "sql_select_ms": sorted(round(s.duration_us / 1000) for s in _sql_spans(doc)),
+        },
+        "expected": {
+            "locus": ENTRY,
+            "mechanism": {"accept": ["resource_contention"]},
+            # Every root span waits; the response that first exposes one is the evidence step.
+            "evidence_span_ids": sorted(otlp.root(t).span_id for t in traces.values()),
+            "evidence_markers": [],
+        },
+        "decoy": {
+            "services": ["mysql", "redis-manual"],
+            "operation": "SQL SELECT",
+            "mechanism_class": None,
+            "why_it_is_wrong": "SQL SELECT is the longest leaf span (~0.3 s) and the "
+                               "textbook HotROD answer, but it is flat across requests; the error "
+                               "spans are the same cheap Redis retries as in lock_contention.",
+        },
+    }
+    _write("route_pool_contention", doc, manifest)
+
+
+def build(lock: dict, control: dict, wide: dict, lock_lat: list[float],
+          control_lat: list[float], wide_lat: list[float]) -> None:
     lock_sql, control_sql = _sql_spans(lock), _sql_spans(control)
     if len(lock_sql) != EXPECTED_TRACES or len(control_sql) != EXPECTED_TRACES:
         raise ValueError("each dispatch trace must contain exactly one SQL SELECT span")
@@ -211,21 +306,7 @@ def build(lock: dict, control: dict, lock_lat: list[float], control_lat: list[fl
     obf["obfuscation"] = OBFUSCATION
     _write("lock_contention_obfuscated", otlp.rename_services(lock, OBFUSCATION), obf)
 
-    ctl_traces = otlp.by_trace(control)
-    control_manifest = {
-        "scenario": "no_contention_control",
-        "description": "Identical load without the mutex. SQL SELECT stays flat and time is spread "
-                       "across frontend, route and mysql; a lock-contention diagnosis is unsupported.",
-        "entry": ENTRY,
-        "trace_ids": sorted(ctl_traces),
-        "source": {**source, "hotrod_flags": ["--fix-disable-db-conn-mutex"]},
-        "label": {k: label[k] for k in ("label_derived_from", "counterfactual",
-                                        "sql_select_ms_with_mutex", "sql_select_ms_without_mutex")},
-        "expected": {"locus": None, "mechanism": {"reject": ["resource_contention"]},
-                     "evidence_span_ids": [], "evidence_markers": []},
-        "decoy": decoy,
-    }
-    _write("no_contention_control", control, control_manifest)
+    _write_route_pool(control, wide, control_lat, wide_lat, source)
 
     # A single whole trace in the upstream fixture format; patches/ carries it
     # into Jaeger's testdata (see scripts/upstream_patch.sh).
@@ -273,5 +354,6 @@ def build(lock: dict, control: dict, lock_lat: list[float], control_lat: list[fl
 def main() -> None:
     lock, lock_lat = capture(disable_db_mutex=False)
     control, control_lat = capture(disable_db_mutex=True)
-    build(lock, control, lock_lat, control_lat)
+    wide, wide_lat = capture(disable_db_mutex=True, route_workers=WIDE_POOL)
+    build(lock, control, wide, lock_lat, control_lat, wide_lat)
     print("scenarios written to", SCENARIOS)

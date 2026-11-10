@@ -83,11 +83,29 @@ def run_path(exp: Experiment, arm: Arm, scenario: str, i: int) -> Path:
     return exp.out_dir / "runs" / arm.name / scenario / f"run-{i:03d}.jsonl"
 
 
-def is_complete(path: Path) -> bool:
+def is_complete(path: Path, expect: dict | None = None) -> bool:
+    """A run is reusable only if it finished under the configuration now requested.
+
+    `expect` holds meta fields (model, effort, skills and scenario digests) that
+    must match; a run recorded under, say, an earlier version of a skill is
+    re-run rather than silently mixed into the new arm.
+    """
     if not path.exists():
         return False
-    lines = path.read_text().splitlines()
-    return bool(lines) and json.loads(lines[-1]).get("type") == "end"
+    events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    if not events or events[-1].get("type") != "end":
+        return False
+    meta = next((e for e in events if e["type"] == "meta"), None)
+    if expect and (meta is None or any(meta.get(k) != v for k, v in expect.items())):
+        return False
+    return True
+
+
+def expected_meta(exp: Experiment, arm: Arm, scenario: str) -> dict:
+    return {"model": exp.agent.model, "effort": exp.agent.effort,
+            "max_turns": exp.agent.max_turns, "jaeger_commit": UPSTREAM_SHA,
+            "skills_digest": _dir_digest(arm.skills_dir),
+            "scenario_digest": Scenario.load(scenario).digest}
 
 
 async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path:
@@ -140,7 +158,7 @@ async def run_experiment(exp: Experiment, resume: bool = True,
     schedule = [c for c in exp.schedule() if repetitions is None or c[0] < repetitions]
     for n, (i, arm, sc) in enumerate(schedule, 1):
         path = run_path(exp, arm, sc, i)
-        if resume and is_complete(path):
+        if resume and is_complete(path, expected_meta(exp, arm, sc)):
             continue
         await run_one(exp, arm, sc, i)
         last = json.loads(path.read_text().splitlines()[-1])

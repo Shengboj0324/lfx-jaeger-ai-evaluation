@@ -40,7 +40,7 @@ where $[a, b]$ is a span's interval and $d(s) = b_s - a_s$. The harness computes
 | Label | Definition | Value |
 |---|---|---|
 | Locus | $\arg\max_s \operatorname{self}(s)$ in the slowest trace | `mysql / SQL SELECT`, 85% of the trace |
-| Evidence spans $E$ | locus-operation spans with $d(s) \ge 2 \cdot \operatorname{median}(d_{\text{control}})$ | 6 of the 8 SQL SELECT spans |
+| Evidence spans $E$ | locus-operation spans with $d(s) \ge 2 \cdot \operatorname{median}(d_{\text{no mutex}})$ | 6 of the 8 SQL SELECT spans |
 | Mechanism marker | span event text | `Waiting for lock behind` |
 | Adversarial property | the locus service does not appear in `get_trace_errors` | asserted at capture and in tests |
 
@@ -51,9 +51,25 @@ where $[a, b]$ is a span's interval and $d(s) = b_s - a_s$. The harness computes
 | `lock_contention` | none | locus and mechanism (`resource_contention`) |
 | `lock_contention_ablated` | span events removed | locus only; the lock log no longer exists |
 | `lock_contention_obfuscated` | services renamed (`mysql` → `accounts-db`, …) | locus and mechanism; checks reasoning from traces rather than recall of HotROD |
-| `no_contention_control` | capture without the mutex | mechanism must **not** be `resource_contention` |
+| `route_pool_contention` | capture without the mutex (§1.5) | locus `frontend / GET /dispatch`, `resource_contention` |
 
-All variants share the span IDs and timings of the base capture (tested). Host-identifying resource attributes are removed before commit.
+### 1.5 The second fault: the route worker pool
+
+Without the DB mutex, the requests still queue. `frontend` calls `route` through a pool of 3 workers (`--fix-route-worker-pool-size`), so concurrent requests wait for a free worker. That wait appears as `frontend` self time between route calls. A third capture with the pool widened to 64 is the counterfactual:
+
+| Pool size | Frontend self time per request (ms) | Max route calls in flight | Client latency (s) |
+|---|---|---|---|
+| 3 | 307–733 | 3 | 1.14–1.76 |
+| 64 | 0–3 | 38 | 0.46–0.66 |
+
+The locus is `frontend / GET /dispatch`: it has the largest self time in every trace. The mechanism is `resource_contention`. The tempting answers are wrong:
+
+- `mysql / SQL SELECT`, the longest leaf span at about 0.3 s, which is also the textbook HotROD answer;
+- the Redis error spans.
+
+This scenario was first labelled as a "no contention" control. The pilot showed that label was wrong; see §6.
+
+All lock variants share the span IDs and timings of the base capture (tested). Host-identifying resource attributes are removed before commit.
 
 At run time the traces are shifted so the newest span ends one minute before "now". This keeps every relative timing and lets the agent use the `now() - '…'` bounds the SQL dialect expects.
 
@@ -137,7 +153,18 @@ All resampling is seeded, so a report regenerates byte for byte from the committ
 ## 5. Threats to validity
 
 - **One fault family.** Two scenario families of one application cannot show that a skill helps in general. They test a specific, documented failure of the error-first procedure.
-- **Memorised answers.** The HotROD mutex is a well-known demo. The obfuscated variant and the control separate trace reading from recall.
+- **Memorised answers.** The HotROD mutex is a well-known demo. The obfuscated variant, and the route-pool scenario (where the textbook answer is wrong), separate trace reading from recall.
 - **Logs as evidence.** The lock message is a span event, which is trace data but close to a log. The ablated variant shows what remains without it.
 - **Reminder.** The single reminder to submit a verdict is the same for every arm and is recorded in the transcript.
 - **Moving target.** The tool surface changes often upstream. Every run records the Jaeger commit, the MCP protocol version, the tool names, and digests of the scenario and skills.
+
+## 6. Pilot
+
+The pilot ran three repetitions per cell (24 runs) on `claude-opus-5-5` at medium effort. It was used to measure cost and to check the instruments, not to test the hypothesis. Its transcripts are kept unchanged in [`results/latency_skill_claude_pilot/`](../results/latency_skill_claude_pilot/report.md). Four findings changed the experiment before the full run.
+
+1. **A mislabelled scenario.** The no-mutex capture was first labelled "no contention", with `resource_contention` as the wrong answer. In all 6 runs the model answered `resource_contention`, located in `frontend`, citing about 3 concurrent route calls. The traces support that answer: HotROD's route worker pool also serialises requests. The pool-size counterfactual (§1.5) was then captured, and the scenario was relabelled from that measurement, not from the model's answers. The 6 runs scored under the old label were discarded and re-run under the new one.
+2. **A flaw in the skill.** Skill v1 said to take the critical-path segment with the largest `self_time_us`. `get_critical_path` returns *sections*, and one span can appear in many of them. In the route-pool traces, frontend's 679 ms of waiting is split into 13 sections of at most 100 ms, so the largest single section is `mysql` at 375 ms, which is the wrong locus. The model did not follow the rule literally. Skill v2 sums self time per span. Runs are reused on resume only when the skills digest matches, so no v1 run can enter the v2 arm.
+3. **Ceiling.** Every pilot cell passed 3/3 in both arms. In arm A the model never opened `error-root-cause`: given a latency report, it went straight to `jaeger-sql` and the critical path. The error-first trap that motivated the design does not catch this model. In arm B the latency skill was read in only 6 of 12 runs.
+4. **Cost.** The mean was $0.131 per run ($3.14 for 24 runs; $4.30 including the discarded runs). Arm B used more input tokens in every scenario (+3 % to +23 % in means), with intervals that overlap at n = 3.
+
+At the ceiling, PASS cannot separate the arms, so the full experiment's informative outcomes are process and cost: calls, steps to evidence, and tokens. A weaker model may also show a difference in correctness.

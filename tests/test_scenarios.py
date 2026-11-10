@@ -7,7 +7,7 @@ from jaeger_eval.capture import LOCK_EVENT, OBFUSCATION
 from jaeger_eval.scenario import Scenario
 
 NAMES = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated",
-         "no_contention_control"]
+         "route_pool_contention"]
 
 
 @pytest.fixture(scope="module", params=NAMES)
@@ -31,10 +31,8 @@ def test_no_host_identifying_attributes(scenario):
 
 def test_evidence_spans_are_slow_locus_spans(scenario):
     expected = scenario.manifest["expected"]
-    if expected["locus"] is None:
-        return
     spans = {s.span_id: s for s in otlp.spans(scenario.doc)}
-    threshold = scenario.manifest["label"]["evidence_threshold_us"]
+    threshold = scenario.manifest["label"].get("evidence_threshold_us", 0)
     for sid in expected["evidence_span_ids"]:
         s = spans[sid]
         assert (s.service, s.name) == (expected["locus"]["service"], expected["locus"]["operation"])
@@ -65,13 +63,20 @@ def test_variants_differ_only_as_described():
     assert obf.manifest["expected"]["locus"]["service"] == OBFUSCATION["mysql"]
 
 
-def test_control_has_no_contention():
-    sc = Scenario.load("no_contention_control")
+def test_route_pool_scenario_has_no_lock_and_a_pool_counterfactual():
+    sc = Scenario.load("route_pool_contention")
     sql = [s for s in otlp.spans(sc.doc) if s.name == "SQL SELECT"]
     assert sql and not any(e.startswith(LOCK_EVENT) for s in sql for e in s.event_names)
-    lock_ms = sc.manifest["label"]["sql_select_ms_with_mutex"]
-    free_ms = sc.manifest["label"]["sql_select_ms_without_mutex"]
-    assert max(free_ms) < min(lock_ms[-6:]), "the counterfactual removes the staircase"
+    label = sc.manifest["label"]
+    assert label["max_concurrent_route_calls_pool_3"] == 3, "the pool caps concurrency"
+    assert label["max_concurrent_route_calls_pool_64"] > 3
+    assert min(label["frontend_self_time_ms_pool_3"]) > 10 * max(label["frontend_self_time_ms_pool_64"])
+    assert max(label["client_latency_s_pool_64"]) < min(label["client_latency_s_pool_3"])
+    # The tempting answer is the longest leaf span, which is not the cause.
+    spans = otlp.spans(sc.doc)
+    parents = {s.parent_id for s in spans}
+    longest_leaf = max((s for s in spans if s.span_id not in parents), key=lambda s: s.duration_us)
+    assert (longest_leaf.service, longest_leaf.name) == ("mysql", "SQL SELECT")
 
 
 def test_prepared_window_covers_shifted_traces():

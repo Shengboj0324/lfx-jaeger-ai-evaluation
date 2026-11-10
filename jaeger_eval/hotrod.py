@@ -19,8 +19,10 @@ CUSTOMERS = ("123", "392", "731", "567")
 class HotRod:
     """Run `hotrod all`, exporting spans over OTLP/HTTP to the local Jaeger."""
 
-    def __init__(self, disable_db_mutex: bool, log_path: Path | None = None):
+    def __init__(self, disable_db_mutex: bool, route_workers: int | None = None,
+                 log_path: Path | None = None):
         self.disable_db_mutex = disable_db_mutex
+        self.route_workers = route_workers
         self.log_path = log_path
         self._proc: subprocess.Popen | None = None
 
@@ -29,6 +31,8 @@ class HotRod:
         args = [str(HOTROD_BIN), "all"]
         if self.disable_db_mutex:
             args.append("--fix-disable-db-conn-mutex")
+        if self.route_workers is not None:
+            args.append(f"--fix-route-worker-pool-size={self.route_workers}")
         return args
 
     def __enter__(self) -> "HotRod":
