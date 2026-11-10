@@ -157,7 +157,7 @@ def write_report(out_dir: Path, title: str = "") -> Path:
 
     with open(out_dir / "scores.csv", "w", newline="") as fh:
         rows = [s.row() for s in scores]
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         for r in rows:
             writer.writerow({k: json.dumps(v) if isinstance(v, (list, dict)) else v
