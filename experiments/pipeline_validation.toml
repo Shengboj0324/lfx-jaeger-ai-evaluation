@@ -1,0 +1,18 @@
+# Model-free check of the whole pipeline. The scripted agent follows whichever
+# skill the server lists, so arm B differs from arm A only through skills_dir.
+name = "pipeline_validation"
+runs_per_cell = 3
+seed = 7
+scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "no_contention_control"]
+
+[agent]
+provider = "scripted"
+
+[[arms]]
+name = "A_stock"
+description = "Jaeger at the pinned commit, built-in skills only"
+
+[[arms]]
+name = "B_latency_skill"
+skills_dir = "skills/latency"
+description = "Same binary plus the latency-root-cause installation skill"

@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build Jaeger and HotROD at the pinned commit
+        run: ./scripts/fetch_upstream.sh
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Harness tests (unit + end-to-end with the scripted agent)
+        run: pytest -v
+      - name: Upstream patch applies and its Go tests pass
+        run: ./scripts/upstream_patch.sh

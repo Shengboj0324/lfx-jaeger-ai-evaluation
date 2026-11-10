@@ -1,0 +1,21 @@
+# Zero-cost variant on a local open-weight model served by Ollama.
+name = "latency_skill_local"
+runs_per_cell = 20
+seed = 2027
+scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "no_contention_control"]
+
+[agent]
+provider = "ollama"
+model = "qwen3:14b"
+max_turns = 25
+temperature = 0.7
+num_ctx = 32768
+
+[[arms]]
+name = "A_stock"
+description = "Jaeger at the pinned commit, built-in skills only"
+
+[[arms]]
+name = "B_latency_skill"
+skills_dir = "skills/latency"
+description = "Same binary plus the latency-root-cause installation skill"

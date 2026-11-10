@@ -1,0 +1,18 @@
+[project]
+name = "jaeger-eval"
+version = "0.1.0"
+description = "Controlled evaluation of Jaeger's MCP tools and skills for trace diagnosis"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "anthropic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9"]
+
+[tool.setuptools]
+packages = ["jaeger_eval", "jaeger_eval.agents"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,22 @@
+# Main experiment: does an installation skill for latency change diagnosis?
+# The model, effort and turn limit are fixed across arms; only skills_dir varies.
+name = "latency_skill_claude"
+runs_per_cell = 20
+seed = 2027
+scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated", "no_contention_control"]
+
+[agent]
+provider = "anthropic"
+model = "claude-opus-5-5"
+effort = "medium"
+max_turns = 25
+max_tokens = 16000
+
+[[arms]]
+name = "A_stock"
+description = "Jaeger at the pinned commit, built-in skills only"
+
+[[arms]]
+name = "B_latency_skill"
+skills_dir = "skills/latency"
+description = "Same binary plus the latency-root-cause installation skill"

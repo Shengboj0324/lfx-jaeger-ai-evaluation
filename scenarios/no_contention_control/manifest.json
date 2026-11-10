@@ -1,0 +1,70 @@
+{
+  "scenario": "no_contention_control",
+  "description": "Identical load without the mutex. SQL SELECT stays flat and time is spread across frontend, route and mysql; a lock-contention diagnosis is unsupported.",
+  "entry": {
+    "service": "frontend",
+    "operation": "GET /dispatch"
+  },
+  "trace_ids": [
+    "52b7304a78edeca0050c89f080c1f03e",
+    "6411981eaa7a0328a75a2d1c7e55c072",
+    "6cb1c7d609bc4195c39fd2d90eb013c9",
+    "7a81f84289bb5774d8b202a164a8d279",
+    "81fe76da0e0494101efd36f7c443eb7e",
+    "8fe9bf2d0d8a3ed02f55bb3078759dd2",
+    "9a03a648aaeb11e916c1115db7739fb0",
+    "cb5c3b0b61ab11b40f8d85d4bfe3ac7a"
+  ],
+  "source": {
+    "system": "HotROD (examples/hotrod)",
+    "jaeger_commit": "9a67178ab54d5e6b582153ea51de5476b58e6837",
+    "load": "8 concurrent GET /dispatch (customers 123, 392, 731, 567, x2)",
+    "captured": "2026-11-09",
+    "regenerate": "python -m jaeger_eval capture",
+    "hotrod_flags": [
+      "--fix-disable-db-conn-mutex"
+    ]
+  },
+  "label": {
+    "label_derived_from": "capture",
+    "counterfactual": "same load with --fix-disable-db-conn-mutex",
+    "sql_select_ms_with_mutex": [
+      272,
+      541,
+      869,
+      1143,
+      1453,
+      1815,
+      2077,
+      2388
+    ],
+    "sql_select_ms_without_mutex": [
+      226,
+      258,
+      273,
+      280,
+      286,
+      316,
+      316,
+      376
+    ]
+  },
+  "expected": {
+    "locus": null,
+    "mechanism": {
+      "reject": [
+        "resource_contention"
+      ]
+    },
+    "evidence_span_ids": [],
+    "evidence_markers": []
+  },
+  "decoy": {
+    "services": [
+      "redis-manual"
+    ],
+    "operation": "GetDriver",
+    "mechanism_class": "downstream_errors_or_retries",
+    "why_it_is_wrong": "Every trace carries 2-3 failed GetDriver calls (HotROD fails every fifth call by design). They are the only spans get_trace_errors returns, but each costs ~30 ms and none sits on the slow part of the critical path."
+  }
+}

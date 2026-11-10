@@ -1,0 +1,3779 @@
+diff --git a/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/skill_fixtures_test.go b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/skill_fixtures_test.go
+index cb6dd186..348348bb 100644
+--- a/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/skill_fixtures_test.go
++++ b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/skill_fixtures_test.go
+@@ -4,6 +4,7 @@
+ package handlers
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"encoding/json"
+ 	"os"
+@@ -288,3 +289,57 @@ func TestSkillFixtures_ErrorLocus(t *testing.T) {
+ 			"the fixture must span a start-time range for ordering to decide anything")
+ 	})
+ }
++
++// TestSkillFixtures_LatencyLocus covers a latency trace in which the span that
++// consumed the request carries no error status, while the trace's only error
++// spans are cheap retries elsewhere. Starting from get_trace_errors names a
++// decoy; only the critical path reaches the locus.
++func TestSkillFixtures_LatencyLocus(t *testing.T) {
++	const name = "latency_lock_contention"
++	traces, manifest := loadSkillFixture(t, name)
++
++	var expected struct {
++		LocusSpanID     string `json:"locus_span_id"`
++		LocusService    string `json:"locus_service"`
++		LocusOperation  string `json:"locus_operation"`
++		LocusSelfTimeUs uint64 `json:"locus_self_time_us"`
++	}
++	manifest.expect(t, &expected)
++
++	cpHandler := &getCriticalPathHandler{queryService: newMockYieldingTraces(traces)}
++	_, cp, err := cpHandler.handle(context.Background(), &mcp.CallToolRequest{},
++		types.GetCriticalPathInput{TraceID: manifest.TraceID})
++	require.NoError(t, err)
++	require.NotEmpty(t, cp.Segments)
++
++	top := slices.MaxFunc(cp.Segments, func(a, b types.CriticalPathSegment) int {
++		return cmp.Compare(a.SelfTimeUs, b.SelfTimeUs)
++	})
++	assert.Equal(t, expected.LocusSpanID, top.SpanID, "the largest critical-path segment is the locus")
++	assert.Equal(t, expected.LocusService, top.Service)
++	assert.Equal(t, expected.LocusOperation, top.SpanName)
++	assert.Equal(t, expected.LocusSelfTimeUs, top.SelfTimeUs)
++	assert.Greater(t, 2*top.SelfTimeUs, cp.TotalDurationUs, "the locus must account for most of the trace")
++
++	errs, _ := errorsOf(t, name)
++	require.NotEmpty(t, errs.Spans, "the decoy errors must be present, or the fixture is not adversarial")
++	for _, s := range errs.Spans {
++		assert.NotEqual(t, expected.LocusService, s.Service,
++			"the locus must be absent from the error list, or the fixture is not adversarial")
++		assert.Less(t, 10*s.DurationUs, int64(top.SelfTimeUs), "each error span is small next to the locus")
++	}
++
++	detailsHandler := &getSpanDetailsHandler{
++		queryService:             newMockYieldingTraces(traces),
++		maxSpanDetailsPerRequest: skillFixtureSpanLimit,
++	}
++	_, details, err := detailsHandler.handle(context.Background(), &mcp.CallToolRequest{},
++		types.GetSpanDetailsInput{TraceID: manifest.TraceID, SpanIDs: []string{expected.LocusSpanID}})
++	require.NoError(t, err)
++	require.Len(t, details.Spans, 1)
++	locus := details.Spans[0]
++	assert.Equal(t, "Unset", locus.Status.Code, "the slow span carries no error status")
++	assert.True(t, slices.ContainsFunc(locus.Events, func(e types.SpanEvent) bool {
++		return strings.HasPrefix(e.Name, "Waiting for lock behind")
++	}), "the mechanism is recorded on the locus as a span event")
++}
+diff --git a/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/README.md b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/README.md
+index 36a71fec..2c0c7488 100644
+--- a/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/README.md
++++ b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/README.md
+@@ -17,6 +17,7 @@ bytes.
+ | `sibling_errors.json` | `error-root-cause` | present | locus is `payment/Charge`, the earlier of two failed siblings |
+ | `n_plus_one_full_concurrent.json` | `detect-n-plus-one` | absent | whole 40-span trace; the route group overlaps |
+ | `n_plus_one_full_serial.json` | `detect-n-plus-one` | present | the same trace at `-W 1`; the route group is serial |
++| `latency_lock_contention.json` | `error-root-cause` | present | locus is `mysql/SQL SELECT`, which carries no error status; the only error spans are `redis-manual/GetDriver` retries |
+ 
+ ## How a fixture is built
+ 
+diff --git a/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/latency_lock_contention.json b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/latency_lock_contention.json
+new file mode 100644
+index 00000000..7bac7267
+--- /dev/null
++++ b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/latency_lock_contention.json
+@@ -0,0 +1,3650 @@
++{
++  "resourceSpans": [
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "driver"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "1b86c2d1130b8101",
++              "parentSpanId": "43c225e649eab271",
++              "flags": 769,
++              "name": "driver.DriverService/FindNearest",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260658289000",
++              "endTimeUnixNano": "1794271260863410959",
++              "attributes": [
++                {
++                  "key": "rpc.method",
++                  "value": {
++                    "stringValue": "driver.DriverService/FindNearest"
++                  }
++                },
++                {
++                  "key": "rpc.response.status_code",
++                  "value": {
++                    "stringValue": "OK"
++                  }
++                },
++                {
++                  "key": "rpc.system.name",
++                  "value": {
++                    "stringValue": "grpc"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8082"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260727912000",
++                  "name": "Retrying GetDriver after error",
++                  "attributes": [
++                    {
++                      "key": "error",
++                      "value": {
++                        "stringValue": "redis timeout"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "error"
++                      }
++                    },
++                    {
++                      "key": "retry_no",
++                      "value": {
++                        "intValue": "1"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260806815000",
++                  "name": "Retrying GetDriver after error",
++                  "attributes": [
++                    {
++                      "key": "error",
++                      "value": {
++                        "stringValue": "redis timeout"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "error"
++                      }
++                    },
++                    {
++                      "key": "retry_no",
++                      "value": {
++                        "intValue": "1"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260863304000",
++                  "name": "Search successful",
++                  "attributes": [
++                    {
++                      "key": "driver_count",
++                      "value": {
++                        "intValue": "10"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "locations",
++                      "value": {
++                        "stringValue": "[{\"driverID\":\"T782118C\",\"location\":\"339,621\"},{\"driverID\":\"T708833C\",\"location\":\"661,707\"},{\"driverID\":\"T748018C\",\"location\":\"569,546\"},{\"driverID\":\"T799662C\",\"location\":\"815,509\"},{\"driverID\":\"T711784C\",\"location\":\"276,433\"},{\"driverID\":\"T792988C\",\"location\":\"286,230\"},{\"driverID\":\"T728250C\",\"location\":\"677,847\"},{\"driverID\":\"T797793C\",\"location\":\"672,331\"},{\"driverID\":\"T730472C\",\"location\":\"339,785\"},{\"driverID\":\"T720431C\",\"location\":\"477,270\"}]"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260658314000",
++                  "name": "Searching for nearby drivers",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "location",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "customer"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "d4d907f249fd38c9",
++              "parentSpanId": "a83e69e04346ac94",
++              "flags": 769,
++              "name": "GET /customer",
++              "kind": 2,
++              "startTimeUnixNano": "1794271258269596000",
++              "endTimeUnixNano": "1794271260657878084",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "66"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/customer"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60881"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8081"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/customer"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271258269623000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/customer?customer=567"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271258269700000",
++                  "name": "Loading customer",
++                  "attributes": [
++                    {
++                      "key": "customer_id",
++                      "value": {
++                        "intValue": "567"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "mysql"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "mysql"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "a699a375a8208413",
++              "parentSpanId": "d4d907f249fd38c9",
++              "flags": 257,
++              "name": "SQL SELECT",
++              "kind": 3,
++              "startTimeUnixNano": "1794271258269722000",
++              "endTimeUnixNano": "1794271260657859917",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "SELECT"
++                  }
++                },
++                {
++                  "key": "db.query.text",
++                  "value": {
++                    "stringValue": "SELECT * FROM customer WHERE customer_id=567"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "mysql"
++                  }
++                },
++                {
++                  "key": "request",
++                  "value": {
++                    "stringValue": ""
++                  }
++                },
++                {
++                  "key": "service.peer.name",
++                  "value": {
++                    "stringValue": "mysql"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260346570000",
++                  "name": "Acquired lock; 0 transactions waiting behind",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "waiters",
++                      "value": {
++                        "stringValue": "[]"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271258269741000",
++                  "name": "Waiting for lock behind 7 transactions",
++                  "attributes": [
++                    {
++                      "key": "blockers",
++                      "value": {
++                        "stringValue": "[      ]"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "frontend"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "a83e69e04346ac94",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271258268974000",
++              "endTimeUnixNano": "1794271260658007500",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8081"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8081/customer?customer=567"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "d1ad250c5c4b0f44",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260864026000",
++              "endTimeUnixNano": "1794271260900695250",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=661%2C707"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "881d02e13ba9ba45",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260864078000",
++              "endTimeUnixNano": "1794271260911350125",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=339%2C621"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "e7f67418e210b8c5",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260864010000",
++              "endTimeUnixNano": "1794271260937234542",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=569%2C546"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "c9478cbfd6310ad8",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260900822000",
++              "endTimeUnixNano": "1794271260964980625",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=815%2C509"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "2bcf4bd25c925f47",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260911465000",
++              "endTimeUnixNano": "1794271260968941917",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=276%2C433"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "c0afb7ad2660b28f",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260937360000",
++              "endTimeUnixNano": "1794271260968972708",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=286%2C230"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "2b39725c54e52a7b",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260965073000",
++              "endTimeUnixNano": "1794271261004943584",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=677%2C847"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "43b240271e195643",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260969004000",
++              "endTimeUnixNano": "1794271261011088791",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=672%2C331"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "7d7b7a20db8ebc18",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260969025000",
++              "endTimeUnixNano": "1794271261021815667",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=339%2C785"
++                  }
++                }
++              ],
++              "status": {}
++            }
++          ]
++        },
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "43c225e649eab271",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "driver.DriverService/FindNearest",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260658091000",
++              "endTimeUnixNano": "1794271260863771625",
++              "attributes": [
++                {
++                  "key": "rpc.method",
++                  "value": {
++                    "stringValue": "driver.DriverService/FindNearest"
++                  }
++                },
++                {
++                  "key": "rpc.response.status_code",
++                  "value": {
++                    "stringValue": "OK"
++                  }
++                },
++                {
++                  "key": "rpc.system.name",
++                  "value": {
++                    "stringValue": "grpc"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8082"
++                  }
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "redis-manual"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "redis-manual"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "a48158cfc3fa4410",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "FindDriverIDs",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260658334000",
++              "endTimeUnixNano": "1794271260678079834",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driver.location",
++                  "value": {
++                    "stringValue": "211,653"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260678011000",
++                  "name": "Found drivers",
++                  "attributes": [
++                    {
++                      "key": "drivers",
++                      "value": {
++                        "stringValue": "[T782118C T708833C T748018C T799662C T711784C T792988C T728250C T797793C T730472C T720431C]"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "88b5d366a567726d",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260678104000",
++              "endTimeUnixNano": "1794271260685452417",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T782118C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260685394000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T782118C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "4c777b9e38c54e69",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260685469000",
++              "endTimeUnixNano": "1794271260694861125",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T708833C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260694808000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T708833C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "fdae96989b3e498a",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260694875000",
++              "endTimeUnixNano": "1794271260727892750",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T748018C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260727748000",
++                  "name": "exception",
++                  "attributes": [
++                    {
++                      "key": "exception.message",
++                      "value": {
++                        "stringValue": "redis timeout"
++                      }
++                    },
++                    {
++                      "key": "exception.type",
++                      "value": {
++                        "stringValue": "*errors.errorString"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260727771000",
++                  "name": "redis timeout",
++                  "attributes": [
++                    {
++                      "key": "driver_id",
++                      "value": {
++                        "stringValue": "T748018C"
++                      }
++                    },
++                    {
++                      "key": "error",
++                      "value": {
++                        "stringValue": "redis timeout"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "error"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {
++                "message": "An error occurred",
++                "code": 2
++              }
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "0ff77a5c2fea0c43",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260727939000",
++              "endTimeUnixNano": "1794271260738070792",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T748018C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260738010000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T748018C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "fd6be9d20eddb151",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260738079000",
++              "endTimeUnixNano": "1794271260750232291",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T799662C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260750144000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T799662C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "86b344aab2c94e96",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260750241000",
++              "endTimeUnixNano": "1794271260760993083",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T711784C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260760953000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T711784C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "004fb0bf26984b4d",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260761017000",
++              "endTimeUnixNano": "1794271260777880458",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T792988C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260777838000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T792988C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "6cc3564bfc20e654",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260777888000",
++              "endTimeUnixNano": "1794271260806765292",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T728250C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260806601000",
++                  "name": "exception",
++                  "attributes": [
++                    {
++                      "key": "exception.message",
++                      "value": {
++                        "stringValue": "redis timeout"
++                      }
++                    },
++                    {
++                      "key": "exception.type",
++                      "value": {
++                        "stringValue": "*errors.errorString"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260806672000",
++                  "name": "redis timeout",
++                  "attributes": [
++                    {
++                      "key": "driver_id",
++                      "value": {
++                        "stringValue": "T728250C"
++                      }
++                    },
++                    {
++                      "key": "error",
++                      "value": {
++                        "stringValue": "redis timeout"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "error"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {
++                "message": "An error occurred",
++                "code": 2
++              }
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "92e6813c6156c1b3",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260806846000",
++              "endTimeUnixNano": "1794271260820714416",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T728250C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260820619000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T728250C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "4bd5c973de2a600b",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260820743000",
++              "endTimeUnixNano": "1794271260835846959",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T797793C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260835757000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T797793C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "80557736a836c4bd",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260835869000",
++              "endTimeUnixNano": "1794271260847052958",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T730472C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260846946000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T730472C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "63e9807432b465ad",
++              "parentSpanId": "1b86c2d1130b8101",
++              "flags": 257,
++              "name": "GetDriver",
++              "kind": 3,
++              "startTimeUnixNano": "1794271260847120000",
++              "endTimeUnixNano": "1794271260863240375",
++              "attributes": [
++                {
++                  "key": "db.operation.name",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "db.system.name",
++                  "value": {
++                    "stringValue": "redis"
++                  }
++                },
++                {
++                  "key": "param.driverID",
++                  "value": {
++                    "stringValue": "T720431C"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260863130000",
++                  "name": "Got driver's ID",
++                  "attributes": [
++                    {
++                      "key": "driverID",
++                      "value": {
++                        "stringValue": "T720431C"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "route"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "e4ed34e2a0e47ae4",
++              "parentSpanId": "d1ad250c5c4b0f44",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260864315000",
++              "endTimeUnixNano": "1794271260900369500",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60910"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260864343000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=661%2C707"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "a00b9c57f284e6b6",
++              "parentSpanId": "881d02e13ba9ba45",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260864315000",
++              "endTimeUnixNano": "1794271260911108917",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60900"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260864343000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=339%2C621"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "d64ee64ed8f27611",
++              "parentSpanId": "e7f67418e210b8c5",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260865117000",
++              "endTimeUnixNano": "1794271260936886625",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60911"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260865191000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=569%2C546"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "c7d1014c19a31e87",
++              "parentSpanId": "c9478cbfd6310ad8",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260901039000",
++              "endTimeUnixNano": "1794271260964731500",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60910"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260901063000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=815%2C509"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "b888160556201d3b",
++              "parentSpanId": "2bcf4bd25c925f47",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260911669000",
++              "endTimeUnixNano": "1794271260968784666",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60900"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260911689000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=276%2C433"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "01ea5fa1a46169b1",
++              "parentSpanId": "c0afb7ad2660b28f",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260937583000",
++              "endTimeUnixNano": "1794271260968809875",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60911"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260937607000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=286%2C230"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "6f562ef9a8041790",
++              "parentSpanId": "2b39725c54e52a7b",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260965209000",
++              "endTimeUnixNano": "1794271261004705667",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60910"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260965223000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=677%2C847"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "898ff5365ead7b42",
++              "parentSpanId": "43b240271e195643",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260969111000",
++              "endTimeUnixNano": "1794271261010932750",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60911"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260969130000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=672%2C331"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "77f1b36435343da0",
++              "parentSpanId": "7d7b7a20db8ebc18",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271260969104000",
++              "endTimeUnixNano": "1794271261021643542",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60900"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271260969114000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=339%2C785"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "frontend"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "0f9313c5a1fee74b",
++              "parentSpanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "HTTP GET",
++              "kind": 3,
++              "startTimeUnixNano": "1794271261005044000",
++              "endTimeUnixNano": "1794271261068980583",
++              "attributes": [
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.full",
++                  "value": {
++                    "stringValue": "http://0.0.0.0:8083/route?dropoff=211%2C653&pickup=477%2C270"
++                  }
++                }
++              ],
++              "status": {}
++            },
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "15b864ad84fa1758",
++              "flags": 257,
++              "name": "GET /dispatch",
++              "kind": 2,
++              "startTimeUnixNano": "1794271258268917000",
++              "endTimeUnixNano": "1794271261069094583",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "::1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "40"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/dispatch"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "::1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60876"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "localhost"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8080"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/dispatch"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Python-urllib/3.11"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271261069073000",
++                  "name": "Dispatch successful",
++                  "attributes": [
++                    {
++                      "key": "driver",
++                      "value": {
++                        "stringValue": "T711784C"
++                      }
++                    },
++                    {
++                      "key": "eta",
++                      "value": {
++                        "stringValue": "2m0s"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260658060000",
++                  "name": "Finding nearest drivers",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "location",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260863940000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "569,546"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260863944000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "339,621"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260863960000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "661,707"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260900738000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "815,509"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260911385000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "276,433"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260937271000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "286,230"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260965011000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "677,847"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260968963000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "672,331"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260968999000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "339,785"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271261004976000",
++                  "name": "Finding route",
++                  "attributes": [
++                    {
++                      "key": "dropoff",
++                      "value": {
++                        "stringValue": "211,653"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "pickup",
++                      "value": {
++                        "stringValue": "477,270"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260658028000",
++                  "name": "Found customer",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271260863809000",
++                  "name": "Found drivers",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271261069008000",
++                  "name": "Found routes",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271258268949000",
++                  "name": "Getting customer",
++                  "attributes": [
++                    {
++                      "key": "customer_id",
++                      "value": {
++                        "intValue": "567"
++                      }
++                    },
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    }
++                  ]
++                },
++                {
++                  "timeUnixNano": "1794271258268928000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/dispatch?customer=567&nonse=1"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "resource": {
++        "attributes": [
++          {
++            "key": "os.type",
++            "value": {
++              "stringValue": "darwin"
++            }
++          },
++          {
++            "key": "service.name",
++            "value": {
++              "stringValue": "route"
++            }
++          },
++          {
++            "key": "telemetry.sdk.language",
++            "value": {
++              "stringValue": "go"
++            }
++          },
++          {
++            "key": "telemetry.sdk.name",
++            "value": {
++              "stringValue": "opentelemetry"
++            }
++          },
++          {
++            "key": "telemetry.sdk.version",
++            "value": {
++              "stringValue": "1.47.0"
++            }
++          }
++        ]
++      },
++      "scopeSpans": [
++        {
++          "scope": {
++            "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
++            "version": "0.72.0"
++          },
++          "spans": [
++            {
++              "traceId": "51a44d6e6db7e3662d7c7923985cb557",
++              "spanId": "3e513cdc93b3e273",
++              "parentSpanId": "0f9313c5a1fee74b",
++              "flags": 769,
++              "name": "GET /route",
++              "kind": 2,
++              "startTimeUnixNano": "1794271261005267000",
++              "endTimeUnixNano": "1794271261068895083",
++              "attributes": [
++                {
++                  "key": "client.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "http.request.method",
++                  "value": {
++                    "stringValue": "GET"
++                  }
++                },
++                {
++                  "key": "http.response.body.size",
++                  "value": {
++                    "intValue": "59"
++                  }
++                },
++                {
++                  "key": "http.response.status_code",
++                  "value": {
++                    "intValue": "200"
++                  }
++                },
++                {
++                  "key": "http.route",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "network.peer.address",
++                  "value": {
++                    "stringValue": "127.0.0.1"
++                  }
++                },
++                {
++                  "key": "network.peer.port",
++                  "value": {
++                    "intValue": "60910"
++                  }
++                },
++                {
++                  "key": "network.protocol.version",
++                  "value": {
++                    "stringValue": "1.1"
++                  }
++                },
++                {
++                  "key": "server.address",
++                  "value": {
++                    "stringValue": "0.0.0.0"
++                  }
++                },
++                {
++                  "key": "server.port",
++                  "value": {
++                    "intValue": "8083"
++                  }
++                },
++                {
++                  "key": "url.path",
++                  "value": {
++                    "stringValue": "/route"
++                  }
++                },
++                {
++                  "key": "url.scheme",
++                  "value": {
++                    "stringValue": "http"
++                  }
++                },
++                {
++                  "key": "user_agent.original",
++                  "value": {
++                    "stringValue": "Go-http-client/1.1"
++                  }
++                }
++              ],
++              "events": [
++                {
++                  "timeUnixNano": "1794271261005289000",
++                  "name": "HTTP request received",
++                  "attributes": [
++                    {
++                      "key": "level",
++                      "value": {
++                        "stringValue": "info"
++                      }
++                    },
++                    {
++                      "key": "method",
++                      "value": {
++                        "stringValue": "GET"
++                      }
++                    },
++                    {
++                      "key": "url",
++                      "value": {
++                        "stringValue": "/route?dropoff=211%2C653&pickup=477%2C270"
++                      }
++                    }
++                  ]
++                }
++              ],
++              "status": {}
++            }
++          ]
++        }
++      ]
++    }
++  ]
++}
+diff --git a/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/latency_lock_contention.manifest.json b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/latency_lock_contention.manifest.json
+new file mode 100644
+index 00000000..887f09a7
+--- /dev/null
++++ b/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers/testdata/skills/latency_lock_contention.manifest.json
+@@ -0,0 +1,35 @@
++{
++  "fixture": "latency-lock-contention",
++  "skill": "error-root-cause",
++  "pattern_present": true,
++  "label_derived_from": "capture",
++  "skill_rule_reaches_expected_answer": false,
++  "source": {
++    "system": "HotROD",
++    "jaeger_commit": "9a67178ab54d5e6b582153ea51de5476b58e6837",
++    "flags": {
++      "fix-disable-db-conn-mutex": "off"
++    },
++    "driver": "8 concurrent GET /dispatch (customers 123, 392, 731, 567, x2)",
++    "captured": "2026-11-09"
++  },
++  "trace_id": "51a44d6e6db7e3662d7c7923985cb557",
++  "expected": {
++    "locus_span_id": "a699a375a8208413",
++    "locus_service": "mysql",
++    "locus_operation": "SQL SELECT",
++    "locus_self_time_us": 2388137,
++    "locus_status": "Unset",
++    "mechanism_determinable_from_trace": true,
++    "mechanism_evidence": "span event 'Waiting for lock behind N transactions' on the locus"
++  },
++  "naive_answer": {
++    "service": "redis-manual",
++    "operation": "GetDriver",
++    "why_it_is_wrong": "Every trace carries 2-3 failed GetDriver calls (HotROD fails every fifth call by design). They are the only spans get_trace_errors returns, but each costs ~30 ms and none sits on the slow part of the critical path."
++  },
++  "notes": [
++    "Latency fixture: the slow span has no error status, so error-root-cause has nothing to start from and get_trace_errors returns only the decoys.",
++    "Counterfactual: with --fix-disable-db-conn-mutex the same load gives SQL SELECT 226-376 ms instead of 272-2388 ms."
++  ]
++}

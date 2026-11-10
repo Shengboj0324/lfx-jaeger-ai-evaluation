@@ -1,0 +1,126 @@
+{
+  "scenario": "lock_contention",
+  "description": "Customer lookups serialise on a single DB connection; error spans elsewhere are decoys.",
+  "entry": {
+    "service": "frontend",
+    "operation": "GET /dispatch"
+  },
+  "trace_ids": [
+    "3099f09ea47298a89640c00dd598395d",
+    "35012a02cdb4193e202b496650979e77",
+    "38387fd7bc86098e2db96ba5e73efa90",
+    "40545e1b81de4a6f4a3e54b3fd73a60c",
+    "51a44d6e6db7e3662d7c7923985cb557",
+    "6af0ac2c70b987b644b887dd4098f4d1",
+    "cfea2b8c1ed790d9e7e73d39c29a862a",
+    "e924a77d515cda8d0e203abd821c5812"
+  ],
+  "source": {
+    "system": "HotROD (examples/hotrod)",
+    "jaeger_commit": "9a67178ab54d5e6b582153ea51de5476b58e6837",
+    "load": "8 concurrent GET /dispatch (customers 123, 392, 731, 567, x2)",
+    "captured": "2026-11-09",
+    "regenerate": "python -m jaeger_eval capture"
+  },
+  "label": {
+    "label_derived_from": "capture",
+    "counterfactual": "same load with --fix-disable-db-conn-mutex",
+    "sql_select_ms_with_mutex": [
+      272,
+      541,
+      869,
+      1143,
+      1453,
+      1815,
+      2077,
+      2388
+    ],
+    "sql_select_ms_without_mutex": [
+      226,
+      258,
+      273,
+      280,
+      286,
+      316,
+      316,
+      376
+    ],
+    "client_latency_s_with_mutex": [
+      0.74,
+      0.9,
+      1.27,
+      1.542,
+      1.896,
+      2.218,
+      2.472,
+      2.801
+    ],
+    "client_latency_s_without_mutex": [
+      1.14,
+      1.504,
+      1.524,
+      1.664,
+      1.72,
+      1.735,
+      1.752,
+      1.755
+    ],
+    "evidence_threshold_us": 566518.0,
+    "sql_spans_with_lock_wait_event": 7,
+    "slowest_trace": {
+      "trace_id": "51a44d6e6db7e3662d7c7923985cb557",
+      "duration_us": 2800177,
+      "span_count": 39,
+      "top_self_time_span": {
+        "span_id": "a699a375a8208413",
+        "service": "mysql",
+        "operation": "SQL SELECT",
+        "self_time_us": 2388137
+      },
+      "top_self_time_share": 0.853,
+      "critical_path_top_segment": {
+        "span_id": "a699a375a8208413",
+        "service": "mysql",
+        "span_name": "SQL SELECT",
+        "self_time_us": 2388137
+      },
+      "trace_errors": [
+        [
+          "redis-manual",
+          "GetDriver"
+        ]
+      ],
+      "trace_error_count": 2
+    }
+  },
+  "expected": {
+    "locus": {
+      "service": "mysql",
+      "operation": "SQL SELECT"
+    },
+    "mechanism": {
+      "accept": [
+        "resource_contention"
+      ]
+    },
+    "evidence_span_ids": [
+      "0742171df87d3493",
+      "14f7d468a37d7ec1",
+      "2451f774c798a96f",
+      "44d0873811e7d155",
+      "a699a375a8208413",
+      "ca31d74ac9637cb0"
+    ],
+    "evidence_markers": [
+      "Waiting for lock behind"
+    ]
+  },
+  "decoy": {
+    "services": [
+      "redis-manual"
+    ],
+    "operation": "GetDriver",
+    "mechanism_class": "downstream_errors_or_retries",
+    "why_it_is_wrong": "Every trace carries 2-3 failed GetDriver calls (HotROD fails every fifth call by design). They are the only spans get_trace_errors returns, but each costs ~30 ms and none sits on the slow part of the critical path."
+  }
+}
