@@ -20,3 +20,12 @@ description = "Jaeger at the pinned commit, built-in skills only"
 name = "B_latency_skill"
 skills_dir = "skills/latency"
 description = "Same binary plus the latency-root-cause installation skill"
+
+# USD per million tokens, used only to report cost. Cache writes are billed at
+# 1.25x input for the 5-minute cache.
+[pricing]
+input = 4.00
+output = 20.00
+cache_read = 0.20
+cache_write = 5.00
+source = "Anthropic list prices for claude-opus-5-5 as of 2026-10-06"

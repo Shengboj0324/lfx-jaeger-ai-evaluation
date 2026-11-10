@@ -96,3 +96,11 @@ def test_crashed_run_without_meta_still_scores():
           {"type": "end", "stop": "harness_error", "verdict": None}]
     s = score_run(ev, MANIFEST)
     assert s.stop == "harness_error" and not s.passed and s.mcp_calls == 0
+
+
+def test_cost_uses_each_token_class_price():
+    ev = transcript(turn(1000, 100, cached=4000),
+                    verdict_=verdict("mysql", "SQL SELECT", "resource_contention", []))
+    ev[1]["pricing"] = {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0}
+    s = score_run(ev, MANIFEST)
+    assert s.cost_usd == (1000 * 4.0 + 4000 * 0.2 + 100 * 20.0) / 1e6

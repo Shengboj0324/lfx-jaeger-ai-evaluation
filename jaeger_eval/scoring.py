@@ -52,6 +52,9 @@ class RunScore:
     input_tokens: int
     output_tokens: int
     peak_input_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    cost_usd: float | None
     response_bytes: int
     skills_read: list[str] = field(default_factory=list)
     server_error_calls: float = 0.0
@@ -115,6 +118,15 @@ def score_run(events: list[dict], manifest: dict) -> RunScore:
     invalid_verdicts = sum(1 for e in events if e["type"] == "verdict_call" and e.get("error"))
     inputs = [t["input_tokens"] + t["cache_read_input_tokens"] + t["cache_creation_input_tokens"]
               for t in turns]
+    cache_read = sum(t["cache_read_input_tokens"] for t in turns)
+    cache_write = sum(t["cache_creation_input_tokens"] for t in turns)
+    uncached = sum(t["input_tokens"] for t in turns)
+    output = sum(t["output_tokens"] for t in turns)
+    price = meta.get("pricing")
+    cost = None
+    if price:
+        cost = (uncached * price["input"] + cache_read * price["cache_read"]
+                + cache_write * price["cache_write"] + output * price["output"]) / 1e6
     server_errors = sum(v for k, v in (end.get("server_tool_calls") or {}).items()
                         if k.endswith("|error"))
 
@@ -136,8 +148,9 @@ def score_run(events: list[dict], manifest: dict) -> RunScore:
         steps_to_locus_evidence=first_call(lambda t: any(e in t for e in evidence)) if evidence else None,
         steps_to_mechanism_evidence=first_call(lambda t: any(m in t for m in markers)) if markers else None,
         turns=len(turns), input_tokens=sum(inputs),
-        output_tokens=sum(t["output_tokens"] for t in turns),
+        output_tokens=output,
         peak_input_tokens=max(inputs, default=0),
+        cache_read_tokens=cache_read, cache_write_tokens=cache_write, cost_usd=cost,
         response_bytes=sum(c["bytes"] for c in calls),
         skills_read=[c["arguments"].get("path", "") for c in calls
                      if c["name"] == "read_skill" and not c["is_error"]],

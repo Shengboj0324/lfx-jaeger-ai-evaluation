@@ -109,10 +109,12 @@ def token_table(scores, arms, scenarios) -> list[str]:
             _mean_ci([r.output_tokens for r in runs]),
             f"{median(r.peak_input_tokens for r in runs):,.0f}",
             f"{median(r.turns for r in runs):.0f}",
+            f"{100 * sum(r.cache_read_tokens for r in runs) / max(1, sum(r.input_tokens for r in runs)):.0f}%",
+            f"${mean(r.cost_usd for r in runs):.3f}" if runs[0].cost_usd is not None else "–",
         ])
     return _table(["Scenario", "Arm", "Input tokens / run, mean [95% CI]",
-                   "Output tokens / run, mean [95% CI]", "Peak context, median", "Turns, median"],
-                  rows)
+                   "Output tokens / run, mean [95% CI]", "Peak context, median", "Turns, median",
+                   "Input served from cache", "Cost / run"], rows)
 
 
 def comparison_table(scores: list[RunScore], base: str, treat: str,
@@ -175,7 +177,15 @@ def write_report(out_dir: Path, title: str = "") -> Path:
           f"(effort: {any_meta.get('effort') or 'default'}, max turns: {any_meta.get('max_turns')}) |",
           f"| Jaeger commit | `{any_meta.get('jaeger_commit', '')}` |",
           f"| MCP protocol | {any_meta.get('protocol_version', '')} |",
-          f"| Runs | {len(scores)} ({', '.join(f'{k}: {v}' for k, v in sorted(stops.items()))}) |", ""]
+          f"| Runs | {len(scores)} ({', '.join(f'{k}: {v}' for k, v in sorted(stops.items()))}) |"]
+    costs = [s.cost_usd for s in scores if s.cost_usd is not None]
+    if costs:
+        price = any_meta["pricing"]
+        md.append(f"| API cost | ${sum(costs):.2f} total, ${mean(costs):.3f} per run "
+                  f"(at ${price['input']}/${price['output']} per MTok in/out, "
+                  f"${price['cache_read']} cache read, ${price['cache_write']} cache write; "
+                  f"{price.get('source', '')}) |")
+    md.append("")
     md += ["| Arm | Skills digest | Tool surface (bytes) | Server instructions (bytes) |",
            "|---|---|---|---|"]
     for arm in arms:

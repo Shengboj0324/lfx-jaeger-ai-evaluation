@@ -16,6 +16,7 @@ def main() -> None:
     run = sub.add_parser("run", help="run an experiment, resuming completed runs")
     run.add_argument("experiment", type=Path, help="experiments/<name>.toml")
     run.add_argument("--fresh", action="store_true", help="re-run runs that already exist")
+    run.add_argument("--repetitions", type=int, help="run only the first N repetitions (pilot)")
     rep = sub.add_parser("report", help="score runs and write report.md and scores.csv")
     rep.add_argument("experiment", help="experiment name or its .toml path")
     args = parser.parse_args()
@@ -27,7 +28,7 @@ def main() -> None:
         from .report import write_report
         from .runner import Experiment, run_experiment
         exp = Experiment.load(args.experiment)
-        asyncio.run(run_experiment(exp, resume=not args.fresh))
+        asyncio.run(run_experiment(exp, resume=not args.fresh, repetitions=args.repetitions))
         print("report:", write_report(exp.out_dir))
     elif args.cmd == "report":
         from .report import write_report

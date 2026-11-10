@@ -34,6 +34,7 @@ class Experiment:
     arms: list[Arm]
     agent: AgentSettings
     seed: int
+    pricing: dict | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Experiment":
@@ -46,7 +47,7 @@ class Experiment:
         arms = [Arm(a["name"], ROOT / a["skills_dir"] if a.get("skills_dir") else None,
                     a.get("description", "")) for a in cfg["arms"]]
         return cls(cfg["name"], cfg["runs_per_cell"], cfg["scenarios"], arms, settings,
-                   cfg.get("seed", 0))
+                   cfg.get("seed", 0), cfg.get("pricing"))
 
     @property
     def out_dir(self) -> Path:
@@ -105,7 +106,8 @@ async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path
                 rec.write("meta", experiment=exp.name, arm=arm.name, scenario=scenario_name,
                           run=i, provider=exp.agent.provider, model=exp.agent.model,
                           effort=exp.agent.effort, max_turns=exp.agent.max_turns,
-                          agent_extra=exp.agent.extra, jaeger_commit=UPSTREAM_SHA,
+                          agent_extra=exp.agent.extra, pricing=exp.pricing,
+                          jaeger_commit=UPSTREAM_SHA,
                           harness_version=__version__, python=platform.python_version(),
                           protocol_version=tools.protocol_version,
                           scenario_digest=scenario.digest, skills_digest=_dir_digest(arm.skills_dir),
@@ -126,9 +128,16 @@ async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path
     return path
 
 
-async def run_experiment(exp: Experiment, resume: bool = True) -> None:
+async def run_experiment(exp: Experiment, resume: bool = True,
+                         repetitions: int | None = None) -> None:
+    """Run the schedule; `repetitions` limits it to the first N repetitions.
+
+    The schedule of the first N repetitions does not depend on runs_per_cell,
+    so a pilot run with a limit is exactly the start of the full experiment
+    and is reused, not repeated, when the full experiment resumes.
+    """
     exp.out_dir.mkdir(parents=True, exist_ok=True)
-    schedule = exp.schedule()
+    schedule = [c for c in exp.schedule() if repetitions is None or c[0] < repetitions]
     for n, (i, arm, sc) in enumerate(schedule, 1):
         path = run_path(exp, arm, sc, i)
         if resume and is_complete(path):
