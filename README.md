@@ -34,7 +34,7 @@ The labels are derived mechanically from a counterfactual capture: the same load
 
 These are recorded for every run, repeated, and reported with intervals:
 
-- correctness of the locus and of the mechanism class;
+- correctness of the locus and of the mechanism class (PASS), and *grounded* PASS, which also requires that the verdict cite only span IDs the agent retrieved and, where evidence is labelled, at least one labelled evidence span;
 - how often the agent chooses the decoy;
 - span IDs cited in the verdict that the agent never actually retrieved;
 - invalid tool calls, cross-checked against Jaeger's own `jaeger_mcp_tool_calls` metric;
@@ -72,6 +72,8 @@ There were 320 runs: 20 runs per cell × 2 arms × 4 scenarios, using skill v2, 
 | `lock_contention_ablated` | 20/20 · 20/20 | 20/20 · 20/20 | — |
 | `lock_contention_obfuscated` | 20/20 · 20/20 | 20/20 · 20/20 | — |
 | `route_pool_contention` | 20/20 · 20/20 | **0/20 · 0/20** | `mysql / SQL SELECT`, `slow_dependency` (30/40) |
+
+Grounded PASS matches PASS everywhere except one Haiku arm B run on `lock_contention_ablated`. That run cites a span ID it never retrieved, so its cell is 20/20 PASS but 19/20 grounded ([methodology §7.1](docs/methodology.md#71-correctness)).
 
 **The skill did not change correctness for either model** (Fisher p = 1 in all 8 comparisons):
 
@@ -170,8 +172,20 @@ patches/              upstream test fixture patch for jaegertracing/jaeger
 docs/methodology.md   labels, metrics, statistics, threats to validity
 ```
 
+## Scope
+
+The project description ([jaegertracing/jaeger#9135](https://github.com/jaegertracing/jaeger/issues/9135)) describes a larger outcome than this sample delivers:
+
+| Project outcome | What this repository has |
+|---|---|
+| 5–10 deterministic fault scenarios | 2 fault cases (DB lock, route worker pool) in 4 scenarios, two of which transform the lock capture |
+| Variations of MCP tool shapes and skill narratives | Skills only: both arms share one tool surface; no tool-shape comparison |
+| An open-source evaluation framework | A purpose-built Python harness; the transcripts are JSONL and could be loaded into one |
+| A recommended assistant configuration | No accuracy difference between arms on this dataset; the findings concern skill discovery, process cost and tool errors |
+
 ## Limitations
 
 - One application and one fault family. A positive result shows that the skill fixes this documented failure mode of the error-first procedure, not that it improves diagnosis in general.
 - The scripted agent validates the measurement pipeline only. The model results cover two Claude models at medium effort, one prompt and one scenario capture each. The finding that Haiku never opens the skill also depends on how the built-in catalog is worded at the pinned commit.
+- The 320 committed runs predate the stored manifest and output-token fingerprints. Their inputs were checked against git history ([methodology §7.5](docs/methodology.md#75-provenance-of-the-committed-runs)); running the experiment again re-collects them instead of reusing them.
 - The HotROD mutex is a well-known example. The obfuscated variant and the route-pool scenario (where the textbook answer is wrong) exist to detect recall, but cannot rule it out.

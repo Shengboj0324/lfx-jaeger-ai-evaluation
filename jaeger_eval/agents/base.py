@@ -69,10 +69,16 @@ def validate_verdict(args: Any) -> str | None:
     extra = set(args) - set(VERDICT_SCHEMA["properties"])
     if extra:
         return f"unknown fields: {sorted(extra)}"
+    for key in ("locus_service", "locus_operation", "locus_span_id"):
+        if args[key] is not None and not isinstance(args[key], str):
+            return f"{key} must be a string or null"
+    if not isinstance(args["mechanism"], str):
+        return "mechanism must be a string"
     if args["mechanism_class"] not in MECHANISM_CLASSES:
         return f"mechanism_class must be one of {MECHANISM_CLASSES}"
-    if not isinstance(args["evidence_span_ids"], list):
-        return "evidence_span_ids must be an array"
+    if not isinstance(args["evidence_span_ids"], list) or \
+            not all(isinstance(i, str) for i in args["evidence_span_ids"]):
+        return "evidence_span_ids must be an array of strings"
     return None
 
 

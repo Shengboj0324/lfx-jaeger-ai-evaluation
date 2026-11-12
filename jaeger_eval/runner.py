@@ -101,11 +101,22 @@ def is_complete(path: Path, expect: dict | None = None) -> bool:
     return True
 
 
+def system_template_digest() -> str:
+    return hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:16]
+
+
 def expected_meta(exp: Experiment, arm: Arm, scenario: str) -> dict:
-    return {"model": exp.agent.model, "effort": exp.agent.effort,
-            "max_turns": exp.agent.max_turns, "jaeger_commit": UPSTREAM_SHA,
-            "skills_digest": _dir_digest(arm.skills_dir),
-            "scenario_digest": Scenario.load(scenario).digest}
+    """Every input that can change a run's outcome or its scoring.
+
+    Runs recorded before a field existed lack it and are therefore re-run.
+    """
+    sc = Scenario.load(scenario)
+    return {"provider": exp.agent.provider, "model": exp.agent.model, "effort": exp.agent.effort,
+            "max_turns": exp.agent.max_turns, "max_tokens": exp.agent.max_tokens,
+            "agent_extra": exp.agent.extra, "harness_version": __version__,
+            "jaeger_commit": UPSTREAM_SHA, "skills_digest": _dir_digest(arm.skills_dir),
+            "scenario_digest": sc.digest, "manifest_digest": sc.manifest_digest,
+            "system_template_digest": system_template_digest()}
 
 
 async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path:
@@ -124,6 +135,9 @@ async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path
                 rec.write("meta", experiment=exp.name, arm=arm.name, scenario=scenario_name,
                           run=i, provider=exp.agent.provider, model=exp.agent.model,
                           effort=exp.agent.effort, max_turns=exp.agent.max_turns,
+                          max_tokens=exp.agent.max_tokens,
+                          manifest_digest=scenario.manifest_digest,
+                          system_template_digest=system_template_digest(),
                           agent_extra=exp.agent.extra, pricing=exp.pricing,
                           jaeger_commit=UPSTREAM_SHA,
                           harness_version=__version__, python=platform.python_version(),

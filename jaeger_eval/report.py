@@ -10,6 +10,7 @@ from statistics import mean, median
 
 from . import stats
 from .paths import SCENARIOS
+from .scenario import Scenario
 from .scoring import RunScore, load_events, score_experiment
 
 
@@ -67,14 +68,14 @@ def outcome_table(scores, arms, scenarios) -> list[str]:
         calls = sum(r.mcp_calls for r in runs)
         invalid = sum(r.invalid_calls for r in runs)
         rows.append([
-            sc, arm, _pct(sum(r.passed for r in runs), n),
+            sc, arm, _pct(sum(r.passed for r in runs), n), _pct(sum(r.grounded_pass for r in runs), n),
             _pct(sum(loc), n) if runs[0].locus_scored else "not scored",
             _pct(sum(mech), n) if runs[0].mechanism_scored else "not scored",
             _pct(sum(r.decoy_hit for r in runs), n),
             _pct(sum(bool(r.hallucinated_ids) for r in runs), n),
             f"{invalid}/{calls} ({100 * invalid / calls:.1f}%)" if calls else "–",
         ])
-    return _table(["Scenario", "Arm", "PASS (95% CI)", "Locus correct", "Mechanism correct",
+    return _table(["Scenario", "Arm", "PASS (95% CI)", "Grounded PASS", "Locus correct", "Mechanism correct",
                    "Decoy chosen", "Unsupported IDs", "Invalid calls"], rows)
 
 
@@ -143,6 +144,38 @@ def comparison_table(scores: list[RunScore], base: str, treat: str,
     return lines
 
 
+def provenance(run_root: Path) -> str:
+    """Check each run's recorded manifest fingerprint against the manifest scored now.
+
+    Reports score with the current manifests; a run recorded under different labels
+    would be scored against the wrong ones, so a mismatch is an error. Runs recorded
+    before the fingerprint existed (harness 0.1.0) cannot be checked here.
+    """
+    checked = legacy = 0
+    current: dict[str, str] = {}
+    for path in sorted(run_root.glob("*/*/run-*.jsonl")):
+        meta = next((json.loads(line) for line in path.read_text().splitlines()
+                     if '"type": "meta"' in line), None)
+        if meta is None:
+            continue
+        sc = meta["scenario"]
+        if sc not in current:
+            current[sc] = Scenario.load(sc).manifest_digest
+        if "manifest_digest" not in meta:
+            legacy += 1
+        elif meta["manifest_digest"] != current[sc]:
+            raise ValueError(f"{path}: recorded under manifest {meta['manifest_digest']}, "
+                             f"current manifest is {current[sc]}")
+        else:
+            checked += 1
+    if legacy:
+        lead = (f"{checked} runs carry a manifest fingerprint matching the current manifest; "
+                if checked else "No run carries a manifest fingerprint: ")
+        return (f"Manifest provenance: {lead}{legacy} were recorded by harness 0.1.0, before "
+                f"fingerprints were stored. Methodology §7.5 records how their inputs were checked.")
+    return f"Manifest provenance: all {checked} runs match the current scenario manifests."
+
+
 def write_report(out_dir: Path, title: str = "") -> Path:
     run_root = out_dir / "runs"
     scores = score_experiment(run_root, SCENARIOS)
@@ -188,8 +221,12 @@ def write_report(out_dir: Path, title: str = "") -> Path:
         m = metas.get(arm, {})
         md.append(f"| {arm} | {m.get('skills_digest') or 'built-in only'} | "
                   f"{m.get('tool_surface_bytes', '–')} | {m.get('instructions_bytes', '–')} |")
-    md += ["", "## Outcomes", "",
-           "Proportions show k/n (%, Wilson 95% interval). *Unsupported IDs*: the verdict cites a "
+    md += ["", provenance(run_root), ""]
+    md += ["## Outcomes", "",
+           "Proportions show k/n (%, Wilson 95% interval). *PASS* scores the labels only. "
+           "*Grounded PASS* also requires that every span ID the verdict cites appeared in a tool "
+           "response, and, where the scenario labels evidence spans, that one of them is cited. "
+           "*Unsupported IDs*: the verdict cites a "
            "span ID that no tool response in that run contained. *Invalid calls*: tool calls that "
            "returned an error, excluding the built-in catalog's `custom/SKILL.md` link on a server "
            "with no installation skills.", ""]
@@ -226,6 +263,7 @@ def write_report(out_dir: Path, title: str = "") -> Path:
 def write_summary(names: list[str], results_root: Path, title: str) -> Path:
     """One table across experiments (models): the arm comparison per scenario."""
     head = ["Model", "Scenario", "PASS A", "PASS B", "B − A (95% CI)", "Fisher p",
+            "Grounded PASS A / B",
             "Tool calls A → B (median)", "Input tokens A → B (mean)", "Cost / run A → B",
             "B read the skill"]
     rows, totals = [], []
@@ -248,6 +286,7 @@ def write_summary(names: list[str], results_root: Path, title: str) -> Path:
             rows.append([
                 meta["model"], sc, f"{ka}/{len(a)}", f"{kb}/{len(b)}",
                 f"{100 * d:+.0f} pp [{100 * lo:+.0f}, {100 * hi:+.0f}]", f"{p:.3g}",
+                f"{sum(s.grounded_pass for s in a)}/{len(a)} / {sum(s.grounded_pass for s in b)}/{len(b)}",
                 f"{median(s.mcp_calls for s in a):.0f} → {median(s.mcp_calls for s in b):.0f}",
                 f"{mean(s.input_tokens for s in a):,.0f} → {mean(s.input_tokens for s in b):,.0f}",
                 f"{cost(a)} → {cost(b)}", f"{read}/{len(b)}",

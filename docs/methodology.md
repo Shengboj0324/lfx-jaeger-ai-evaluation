@@ -111,6 +111,14 @@ Components that a scenario does not score are excluded from both $C_r$ and its m
 
 **Unsupported IDs.** These are span IDs cited in $v_r$ that appear in no tool response of run $r$. They are reported per run as a proportion.
 
+**Grounded PASS.** PASS scores the labels only, so a verdict with the right labels and invented evidence still passes. Grounded PASS also requires the evidence to be real. With $U_r$ the set of unsupported IDs and $E$ the labelled evidence spans:
+
+$$
+\text{GPASS}_r = \text{PASS}_r \wedge U_r = \varnothing \wedge \big(E = \varnothing \vee E \cap \text{evidence}(v_r) \neq \varnothing\big)
+$$
+
+**Verdict validation.** A verdict is accepted only if every field has its schema type: nullable strings for the locus fields, a string mechanism, a known mechanism class, and an array of strings for the evidence. The agent receives the validation error and may submit again. The scorer re-validates, and scores a transcript holding a malformed verdict as having none (`invalid_verdict`) rather than reading its fields.
+
 **Invalid-call rate.** Pooled over the runs of a cell:
 
 $$
@@ -192,6 +200,8 @@ Haiku's route-pool verdicts in the two arms:
 
 The `mysql` answer is the error described in §1.5: the longest leaf span, not the span with the largest $\operatorname{self}(s)$. Skill v2 step 2 rules this answer out.
 
+Grounded PASS is identical to PASS in every cell but one. In Haiku's arm B on `lock_contention_ablated`, run 3 cites span `93ef0d0bd5a3`, which appears in none of its tool responses. That cell is 20/20 PASS and 19/20 grounded PASS. This scenario scores the locus only, so the label alone passed.
+
 ### 7.2 Exposure
 
 The treatment acts only if the agent reads the skill. The skill is reachable only through the built-in catalog's link to `custom/SKILL.md`.
@@ -226,3 +236,23 @@ Opus made 0 invalid calls in 1,301. Haiku made 196 in 1,824 (10.7%), almost all 
 | other | 6 |
 
 Every SQL error message lists the valid columns or the correct form, and every Haiku run still reached a verdict. These errors do not differ between arms (10.9% vs 10.6%).
+
+### 7.5 Provenance of the committed runs
+
+A run is reused on resume only if every input that can change its outcome or its scoring matches. These inputs are recorded in each run's `meta` event:
+
+- provider, model, effort, maximum turns and maximum output tokens;
+- agent options and harness version;
+- Jaeger commit;
+- digests of the skills directory, the scenario traces, the scenario manifest (labels and prompt fields), and the system-prompt template.
+
+A report also refuses to score a run whose recorded manifest digest differs from the current manifest.
+
+The 320 full-experiment runs were recorded by harness 0.1.0. That version stored the provider, model, effort, harness version and the full system and user prompts, but not the manifest digest or the maximum output tokens. Their inputs were checked against git history instead:
+
+- **Timing.** The runs span 2026-11-09 17:38 to 19:19 (UTC−8).
+- **Last change before the runs.** The scenario manifests, the system prompt (`jaeger_eval/agents/base.py`) and the scenario loader were last changed in commit `c8671fa` at 17:29, and not since.
+- **Agent configuration.** All 320 runs record provider `anthropic` and harness `0.1.0`. Both experiment files set `max_tokens = 16000`.
+
+Under the stricter rule these runs are no longer reused on resume; a new `run` re-collects them.
+

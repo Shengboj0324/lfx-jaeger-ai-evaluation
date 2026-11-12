@@ -34,6 +34,11 @@ class Scenario:
         return cls(name, manifest, json.loads(raw), hashlib.sha256(raw).hexdigest()[:16])
 
     @property
+    def manifest_digest(self) -> str:
+        """Fingerprint of the labels and prompt fields, which `digest` (traces only) does not cover."""
+        return hashlib.sha256(json.dumps(self.manifest, sort_keys=True).encode()).hexdigest()[:16]
+
+    @property
     def trace_ids(self) -> set[str]:
         return set(self.manifest["trace_ids"])
 

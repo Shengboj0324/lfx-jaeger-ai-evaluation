@@ -104,3 +104,30 @@ def test_cost_uses_each_token_class_price():
     ev[1]["pricing"] = {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0}
     s = score_run(ev, MANIFEST)
     assert s.cost_usd == (1000 * 4.0 + 4000 * 0.2 + 100 * 20.0) / 1e6
+
+
+def test_validator_enforces_field_types():
+    from jaeger_eval.agents.base import validate_verdict
+    good = verdict("mysql", "SQL SELECT", "resource_contention", ["e1"])
+    assert validate_verdict(good) is None
+    for key, bad in (("locus_service", 123), ("locus_span_id", ["e1"]), ("mechanism", None),
+                     ("evidence_span_ids", ["e1", 7]), ("evidence_span_ids", "e1")):
+        assert validate_verdict({**good, key: bad}) is not None, (key, bad)
+
+
+def test_malformed_verdict_in_a_transcript_is_not_scored():
+    # A verdict that never passed validation (e.g. written by another tool) must not crash scoring.
+    ev = transcript(call("find_spans", "e1"),
+                    verdict_={**verdict("mysql", "SQL SELECT", "resource_contention", ["e1"]), "locus_service": 123})
+    s = score_run(ev, MANIFEST)
+    assert s.stop == "invalid_verdict" and not s.has_verdict and not s.passed
+
+
+def test_grounded_pass_requires_retrieved_and_labelled_evidence():
+    correct = ("mysql", "SQL SELECT", "resource_contention")
+    fabricated = score_run(transcript(verdict_=verdict(*correct, ["invented-id"])), MANIFEST)
+    assert fabricated.passed and not fabricated.grounded_pass
+    unlabelled = score_run(transcript(call("find_spans", "x9"), verdict_=verdict(*correct, ["x9"])), MANIFEST)
+    assert unlabelled.passed and not unlabelled.grounded_pass, "cites only spans outside the labelled evidence"
+    grounded = score_run(transcript(call("find_spans", "e1"), verdict_=verdict(*correct, ["e1"])), MANIFEST)
+    assert grounded.passed and grounded.grounded_pass

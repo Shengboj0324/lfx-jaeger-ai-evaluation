@@ -10,9 +10,15 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .agents.base import validate_verdict
+
 
 def _norm(s: str | None) -> str:
     return (s or "").strip().lower()
+
+
+def markers_of(expected: dict) -> list[str]:
+    return expected.get("evidence_markers") or []
 
 
 def _is_catalog_probe(call: dict) -> bool:
@@ -36,6 +42,7 @@ class RunScore:
     locus_correct: bool | None
     mechanism_correct: bool | None
     passed: bool
+    grounded_pass: bool
     score: int
     max_score: int
     decoy_hit: bool
@@ -76,6 +83,11 @@ def score_run(events: list[dict], manifest: dict) -> RunScore:
     calls = [e for e in events if e["type"] == "tool_call"]
     turns = [e for e in events if e["type"] == "model_turn"]
     verdict = end.get("verdict")
+    stop = end["stop"]
+    if verdict is not None and validate_verdict(verdict) is not None:
+        # Agents only record verdicts that passed validation; this guards transcripts
+        # produced elsewhere, which would otherwise be scored on malformed fields.
+        verdict, stop = None, "invalid_verdict"
     expected = manifest["expected"]
     decoy = manifest.get("decoy") or {}
 
@@ -98,6 +110,11 @@ def score_run(events: list[dict], manifest: dict) -> RunScore:
     cited = [verdict.get("locus_span_id")] + list(verdict.get("evidence_span_ids") or []) if verdict else []
     hallucinated = sorted({i for i in cited if i and i not in seen_text})
     evidence = set(expected.get("evidence_span_ids") or [])
+    cites = bool(verdict) and bool(evidence & set(verdict.get("evidence_span_ids") or []))
+    # PASS scores the labels only. Grounded PASS also requires that every span ID the
+    # verdict cites appeared in a tool response of the run, and, where the scenario
+    # labels evidence spans, that the verdict cites at least one of them.
+    grounded = passed and not hallucinated and (cites or not (evidence or markers_of(expected)))
 
     def first_call(pred) -> int | None:
         for k, c in enumerate(calls, 1):
@@ -132,16 +149,16 @@ def score_run(events: list[dict], manifest: dict) -> RunScore:
 
     return RunScore(
         experiment=meta["experiment"], arm=meta["arm"], scenario=meta["scenario"], run=meta["run"],
-        stop=end["stop"], has_verdict=verdict is not None,
+        stop=stop, has_verdict=verdict is not None,
         locus_scored=expected.get("locus") is not None,
         mechanism_scored=expected.get("mechanism") is not None,
         evidence_labelled=bool(evidence or markers),
-        locus_correct=locus_ok, mechanism_correct=mech_ok, passed=passed,
+        locus_correct=locus_ok, mechanism_correct=mech_ok, passed=passed, grounded_pass=grounded,
         score=score, max_score=max_score,
         decoy_hit=bool(verdict) and (_norm(verdict["locus_service"]) in map(_norm, decoy.get("services", []))
                                      or verdict["mechanism_class"] == decoy.get("mechanism_class")),
         hallucinated_ids=hallucinated,
-        cites_evidence=bool(verdict) and bool(evidence & set(verdict.get("evidence_span_ids") or [])),
+        cites_evidence=cites,
         mcp_calls=len(calls), error_calls=errors,
         invalid_calls=errors - probes + invalid_verdicts, catalog_probe_misses=probes,
         repeated_calls=repeated,
