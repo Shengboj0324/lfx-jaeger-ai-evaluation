@@ -131,3 +131,11 @@ def test_grounded_pass_requires_retrieved_and_labelled_evidence():
     assert unlabelled.passed and not unlabelled.grounded_pass, "cites only spans outside the labelled evidence"
     grounded = score_run(transcript(call("find_spans", "e1"), verdict_=verdict(*correct, ["e1"])), MANIFEST)
     assert grounded.passed and grounded.grounded_pass
+
+
+def test_error_response_is_not_retrieved_evidence():
+    v = verdict("mysql", "SQL SELECT", "resource_contention", ["e1"], span="e1")
+    s = score_run(transcript(call("get_span_details", "span e1 not found", True), verdict_=v), MANIFEST)
+    assert s.passed and not s.grounded_pass
+    assert s.hallucinated_ids == ["e1"]
+    assert s.steps_to_locus_evidence is None

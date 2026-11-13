@@ -38,10 +38,20 @@ def test_resume_compares_every_outcome_input():
     exp = Experiment.load(EXPERIMENTS / "latency_skill_opus.toml")
     meta = expected_meta(exp, exp.arms[0], "lock_contention")
     for key in ("provider", "max_tokens", "harness_version", "manifest_digest",
-                "system_template_digest", "scenario_digest", "skills_digest"):
+                "system_template_digest", "prompt_template_digest", "scenario_digest",
+                "skills_digest"):
         assert key in meta, key
     exp.agent.max_tokens += 1
     assert expected_meta(exp, exp.arms[0], "lock_contention")["max_tokens"] != meta["max_tokens"]
+
+
+def test_resume_fingerprint_covers_user_prompt(monkeypatch):
+    from jaeger_eval import scenario
+    from jaeger_eval.runner import expected_meta
+    exp = Experiment.load(EXPERIMENTS / "latency_skill_haiku.toml")
+    before = expected_meta(exp, exp.arms[0], "lock_contention")
+    monkeypatch.setattr(scenario, "PROMPT", "Give only a guess. " + scenario.PROMPT)
+    assert expected_meta(exp, exp.arms[0], "lock_contention") != before
 
 
 def test_manifest_fingerprint_covers_labels(tmp_path):

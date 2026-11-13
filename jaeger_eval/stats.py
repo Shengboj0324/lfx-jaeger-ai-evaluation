@@ -119,22 +119,17 @@ def mann_whitney(xs: Sequence[float], ys: Sequence[float]) -> tuple[float, float
     return u1, min(1.0, 2 * (1 - NormalDist().cdf(max(z, 0.0))))
 
 
-def km_median(times: Sequence[float | None]) -> float | None:
-    """Kaplan-Meier median where None marks a run censored (event never observed).
+def km_median(runs: Sequence[tuple[float, bool]]) -> float | None:
+    """Kaplan-Meier median of `(time, observed)` pairs; `observed=False` is right-censored.
 
-    Censored runs are treated as censored after the largest observed time, which
-    is how a run that ends without reaching the evidence behaves.
+    A run censored at time c is at risk for every event time t <= c. Returns the
+    smallest event time with S(t) <= 0.5, or None if the estimate never reaches 0.5.
     """
-    observed = sorted(t for t in times if t is not None)
-    n_at_risk = len(times)
     survival = 1.0
-    i = 0
-    while i < len(observed):
-        t = observed[i]
-        d = observed.count(t)
-        survival *= 1 - d / n_at_risk
+    for t in sorted({t for t, observed in runs if observed}):
+        at_risk = sum(1 for u, _ in runs if u >= t)
+        events = sum(1 for u, observed in runs if observed and u == t)
+        survival *= 1 - events / at_risk
         if survival <= 0.5:
             return t
-        n_at_risk -= d
-        i += d
     return None

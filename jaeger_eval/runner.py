@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
+from . import scenario as scenario_module
 from .agents import AgentSettings, make_agent
 from .agents.base import SYSTEM_PROMPT, Recorder
 from .jaeger import JaegerServer
@@ -105,6 +106,10 @@ def system_template_digest() -> str:
     return hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:16]
 
 
+def prompt_template_digest() -> str:
+    return hashlib.sha256(scenario_module.PROMPT.encode()).hexdigest()[:16]
+
+
 def expected_meta(exp: Experiment, arm: Arm, scenario: str) -> dict:
     """Every input that can change a run's outcome or its scoring.
 
@@ -116,7 +121,8 @@ def expected_meta(exp: Experiment, arm: Arm, scenario: str) -> dict:
             "agent_extra": exp.agent.extra, "harness_version": __version__,
             "jaeger_commit": UPSTREAM_SHA, "skills_digest": _dir_digest(arm.skills_dir),
             "scenario_digest": sc.digest, "manifest_digest": sc.manifest_digest,
-            "system_template_digest": system_template_digest()}
+            "system_template_digest": system_template_digest(),
+            "prompt_template_digest": prompt_template_digest()}
 
 
 async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path:
@@ -138,6 +144,7 @@ async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path
                           max_tokens=exp.agent.max_tokens,
                           manifest_digest=scenario.manifest_digest,
                           system_template_digest=system_template_digest(),
+                          prompt_template_digest=prompt_template_digest(),
                           agent_extra=exp.agent.extra, pricing=exp.pricing,
                           jaeger_commit=UPSTREAM_SHA,
                           harness_version=__version__, python=platform.python_version(),

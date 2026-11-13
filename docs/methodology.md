@@ -109,13 +109,15 @@ Components that a scenario does not score are excluded from both $C_r$ and its m
 
 **Decoy choice.** $H_r = 1$ if $v_r$ names a decoy service or the decoy's mechanism class.
 
-**Unsupported IDs.** These are span IDs cited in $v_r$ that appear in no tool response of run $r$. They are reported per run as a proportion.
+**Unsupported IDs.** These are span IDs cited in $v_r$ that appear in no successful tool response of run $r$. An error response does not count: "span e1 not found" retrieves nothing. They are reported per run as a proportion.
 
 **Grounded PASS.** PASS scores the labels only, so a verdict with the right labels and invented evidence still passes. Grounded PASS also requires the evidence to be real. With $U_r$ the set of unsupported IDs and $E$ the labelled evidence spans:
 
 $$
 \text{GPASS}_r = \text{PASS}_r \wedge U_r = \varnothing \wedge \big(E = \varnothing \vee E \cap \text{evidence}(v_r) \neq \varnothing\big)
 $$
+
+Grounded PASS is a citation check. It shows that the verdict has the right labels and cites a labelled span the agent actually retrieved. It does not show that the retrieved evidence supports the mechanism: a verdict citing only the slow span's ID, service and duration passes without the agent ever retrieving the lock marker. Whether the mechanism evidence was retrieved is measured separately, by $K^{\text{mech}}_r$ below. `route_pool_contention` has no mechanism marker, so there Grounded PASS rests on the frontend span citations alone.
 
 **Verdict validation.** A verdict is accepted only if every field has its schema type: nullable strings for the locus fields, a string mechanism, a known mechanism class, and an array of strings for the evidence. The agent receives the validation error and may submit again. The scorer re-validates, and scores a transcript holding a malformed verdict as having none (`invalid_verdict`) rather than reading its fields.
 
@@ -132,10 +134,16 @@ The client-side count is cross-checked against the server's `jaeger_mcp_tool_cal
 **Steps to evidence.**
 
 $$
-K_r = \min\{k : \text{response}(c_k) \text{ contains a span ID in } E\}
+K_r = \min\{k : c_k \text{ succeeded and its response contains a span ID in } E\}
 $$
 
-$K^{\text{mech}}_r$ is defined the same way with the mechanism marker. A run that never reaches the evidence is right-censored, not scored as zero. The cell summary is the Kaplan–Meier median $\hat t$ with $\hat S(\hat t) \le 0.5$, together with the number of censored runs.
+$K^{\text{mech}}_r$ is defined the same way with the mechanism marker. A run that never reaches the evidence is right-censored at its last call, $N_r$, not scored as zero. With observations $(t_r, \delta_r)$, where $t_r = K_r$ and $\delta_r = 1$ if the evidence was reached and $t_r = N_r$, $\delta_r = 0$ otherwise:
+
+$$
+\hat S(t) = \prod_{u \le t} \Big(1 - \frac{d_u}{n_u}\Big), \qquad d_u = \#\{r : t_r = u, \delta_r = 1\}, \quad n_u = \#\{r : t_r \ge u\}
+$$
+
+The cell summary is the median $\hat t = \min\{t : \hat S(t) \le 0.5\}$, together with the number of censored runs. In every committed cell the runs are either all observed or all censored, so the censoring times do not change any reported median.
 
 **Context.** For the model turns $t$ of run $r$, input $\text{in}_t$ counts uncached, cache-read and cache-write tokens:
 
@@ -244,14 +252,15 @@ A run is reused on resume only if every input that can change its outcome or its
 - provider, model, effort, maximum turns and maximum output tokens;
 - agent options and harness version;
 - Jaeger commit;
-- digests of the skills directory, the scenario traces, the scenario manifest (labels and prompt fields), and the system-prompt template.
+- digests of the skills directory, the scenario traces, the scenario manifest (labels and prompt fields), the system-prompt template and the user-prompt template.
 
 A report also refuses to score a run whose recorded manifest digest differs from the current manifest.
 
-The 320 full-experiment runs were recorded by harness 0.1.0. That version stored the provider, model, effort, harness version and the full system and user prompts, but not the manifest digest or the maximum output tokens. Their inputs were checked against git history instead:
+The 320 full-experiment runs were recorded by harness 0.1.0. That version stored the provider, model, effort, harness version and the full system and user prompts, but not the manifest digest, the prompt-template digests or the maximum output tokens. Their inputs were checked against git history instead:
 
 - **Timing.** The runs span 2026-11-09 17:38 to 19:19 (UTC−8).
-- **Last change before the runs.** The scenario manifests, the system prompt (`jaeger_eval/agents/base.py`) and the scenario loader were last changed in commit `c8671fa` at 17:29, and not since.
+- **Last change before the runs.** The scenario manifests were last changed in commit `c8671fa` at 17:29, and not since. The system prompt (`jaeger_eval/agents/base.py`) and the user-prompt template (`jaeger_eval/scenario.py`) were last changed in `8528ac0` at 16:51. Commit `1a52041` later edited both files, adding verdict validation and the manifest digest, without changing either template.
+- **Prompts as sent.** Every run stores the system and user prompts it sent. In all 320 runs the stored user prompt equals the current template rendered with that run's time window, and the stored system prompt equals the current template around the server instructions.
 - **Agent configuration.** All 320 runs record provider `anthropic` and harness `0.1.0`. Both experiment files set `max_tokens = 16000`.
 
 Under the stricter rule these runs are no longer reused on resume; a new `run` re-collects them.

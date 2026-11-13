@@ -106,19 +106,22 @@ def score_run(events: list[dict], manifest: dict) -> RunScore:
     score = sum(bool(x) for x in scored)
     passed = verdict is not None and score == max_score
 
-    seen_text = "\n".join(c["text"] for c in calls)
+    # Only successful responses count as retrieved evidence: an error message that
+    # echoes the requested ID (e.g. "span e1 not found") retrieved nothing.
+    seen_text = "\n".join(c["text"] for c in calls if not c["is_error"])
     cited = [verdict.get("locus_span_id")] + list(verdict.get("evidence_span_ids") or []) if verdict else []
     hallucinated = sorted({i for i in cited if i and i not in seen_text})
     evidence = set(expected.get("evidence_span_ids") or [])
     cites = bool(verdict) and bool(evidence & set(verdict.get("evidence_span_ids") or []))
     # PASS scores the labels only. Grounded PASS also requires that every span ID the
-    # verdict cites appeared in a tool response of the run, and, where the scenario
-    # labels evidence spans, that the verdict cites at least one of them.
+    # verdict cites appeared in a successful tool response of the run, and, where the
+    # scenario labels evidence spans, that the verdict cites at least one of them. It is
+    # a citation check: it does not test whether the cited spans support the mechanism.
     grounded = passed and not hallucinated and (cites or not (evidence or markers_of(expected)))
 
     def first_call(pred) -> int | None:
         for k, c in enumerate(calls, 1):
-            if pred(c["text"]):
+            if not c["is_error"] and pred(c["text"]):
                 return k
         return None
 

@@ -46,9 +46,16 @@ def test_mann_whitney_identical_samples_is_not_significant():
 
 
 def test_km_median_with_censoring():
-    assert stats.km_median([1, 2, 3, None]) == 2
-    assert stats.km_median([None, None, 4]) is None
-    assert stats.km_median([3, 3, 3]) == 3
+    assert stats.km_median([(1, True), (2, True), (3, True), (9, False)]) == 2
+    assert stats.km_median([(9, False), (9, False), (4, True)]) is None
+    assert stats.km_median([(3, True), (3, True), (3, True)]) == 3
+
+
+def test_km_median_uses_censoring_times():
+    # Runs censored at steps 1 and 2 leave the risk set before the event at 5,
+    # so S(5) = 0 and the median is 5; censoring after 5 gives S(5) = 2/3.
+    assert stats.km_median([(5, True), (1, False), (2, False)]) == 5
+    assert stats.km_median([(5, True), (8, False), (9, False)]) is None
 
 
 def test_bootstrap_is_deterministic_and_degenerate_on_constants():

@@ -34,11 +34,11 @@ The labels are derived mechanically from a counterfactual capture: the same load
 
 These are recorded for every run, repeated, and reported with intervals:
 
-- correctness of the locus and of the mechanism class (PASS), and *grounded* PASS, which also requires that the verdict cite only span IDs the agent retrieved and, where evidence is labelled, at least one labelled evidence span;
+- correctness of the locus and of the mechanism class (PASS), and *grounded* PASS, which also requires that the verdict cite only span IDs the agent retrieved in successful tool responses and, where evidence is labelled, at least one labelled evidence span. This is a citation check, not a check that the evidence supports the mechanism;
 - how often the agent chooses the decoy;
 - span IDs cited in the verdict that the agent never actually retrieved;
 - invalid tool calls, cross-checked against Jaeger's own `jaeger_mcp_tool_calls` metric;
-- steps until the evidence first appears (Kaplan–Meier, censored when never reached);
+- steps until the evidence first appears in a successful response (Kaplan–Meier, censored at the run's last call when never reached);
 - input and output tokens, and peak context.
 
 ## Results
@@ -187,5 +187,6 @@ The project description ([jaegertracing/jaeger#9135](https://github.com/jaegertr
 
 - One application and one fault family. A positive result shows that the skill fixes this documented failure mode of the error-first procedure, not that it improves diagnosis in general.
 - The scripted agent validates the measurement pipeline only. The model results cover two Claude models at medium effort, one prompt and one scenario capture each. The finding that Haiku never opens the skill also depends on how the built-in catalog is worded at the pinned commit.
-- The 320 committed runs predate the stored manifest and output-token fingerprints. Their inputs were checked against git history ([methodology §7.5](docs/methodology.md#75-provenance-of-the-committed-runs)); running the experiment again re-collects them instead of reusing them.
+- Free-text reasoning is not graded, and Grounded PASS checks citations, not causal support. A correct label citing the slow span passes without the lock marker having been retrieved.
+- The 320 committed runs predate the stored manifest, prompt-template and output-token fingerprints. Their inputs were checked against git history ([methodology §7.5](docs/methodology.md#75-provenance-of-the-committed-runs)); running the experiment again re-collects them instead of reusing them.
 - The HotROD mutex is a well-known example. The obfuscated variant and the route-pool scenario (where the textbook answer is wrong) exist to detect recall, but cannot rule it out.

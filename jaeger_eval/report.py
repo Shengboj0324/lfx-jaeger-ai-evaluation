@@ -28,10 +28,13 @@ def _mean_ci(xs: list[float]) -> str:
     return f"{mean(xs):,.0f} [{lo:,.0f}, {hi:,.0f}]"
 
 
-def _km(xs: list[int | None]) -> str:
-    med = stats.km_median(xs)
-    censored = sum(x is None for x in xs)
-    return f"{'not reached' if med is None else f'{med:.0f}'} ({censored}/{len(xs)} censored)"
+def _km(runs: list[RunScore], attr: str) -> str:
+    # A run that never reached the evidence is censored at its last tool call.
+    pairs = [(getattr(r, attr), True) if getattr(r, attr) is not None else (r.mcp_calls, False)
+             for r in runs]
+    med = stats.km_median(pairs)
+    censored = sum(not observed for _, observed in pairs)
+    return f"{'not reached' if med is None else f'{med:.0f}'} ({censored}/{len(pairs)} censored)"
 
 
 def _metadata(run_root: Path) -> dict[str, dict]:
@@ -88,8 +91,8 @@ def process_table(scores, arms, scenarios) -> list[str]:
             sc, arm,
             f"{median(calls):.0f} (sd {stats.sd(calls):.1f})",
             f"{sum(r.repeated_calls for r in runs) / len(runs):.1f}",
-            _km([r.steps_to_locus_evidence for r in runs]) if labelled else "–",
-            _km([r.steps_to_mechanism_evidence for r in runs]) if labelled else "–",
+            _km(runs, "steps_to_locus_evidence") if labelled else "–",
+            _km(runs, "steps_to_mechanism_evidence") if labelled else "–",
             _pct(sum(r.cites_evidence for r in runs), len(runs)) if labelled else "–",
             f"{mean(r.response_bytes for r in runs):,.0f}",
         ])
