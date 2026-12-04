@@ -1,7 +1,7 @@
 """OTLP/JSON export of a run: one trace, OpenInference span kinds, scores on the root."""
 
 from jaeger_eval.export import run_spans
-from tests.test_scoring import MANIFEST, call, transcript, turn, verdict
+from test_scoring import MANIFEST, call, transcript, turn, verdict
 
 
 def _attrs(span):
