@@ -16,7 +16,8 @@ import re
 from ..mcp_session import ToolSession
 from .base import VERDICT_TOOL, Agent, Outcome, Recorder
 
-_PROMPT = re.compile(r"`(?P<op>[^`]+)` requests to the `(?P<svc>[^`]+)` service were slow "
+# Matches both prompt styles; the neutral one omits "were slow".
+_PROMPT = re.compile(r"`(?P<op>[^`]+)` requests to the `(?P<svc>[^`]+)` service (?:were slow )?"
                      r"between (?P<t0>\S+) and (?P<t1>\S+) ")
 LOCK_HINTS = ("lock", "waiting", "queue", "pool")
 

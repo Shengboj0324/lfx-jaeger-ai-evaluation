@@ -77,3 +77,20 @@ def test_report_rejects_runs_scored_against_a_changed_manifest(tmp_path):
     run.write_text(json.dumps({"type": "meta", "scenario": "lock_contention", "manifest_digest": "stale"}) + "\n")
     with pytest.raises(ValueError, match="recorded under manifest stale"):
         provenance(tmp_path)
+
+
+def test_prompt_style_is_per_arm_and_fingerprinted(tmp_path):
+    import pytest
+    from jaeger_eval.runner import Arm, expected_meta
+    from jaeger_eval.scenario import Scenario
+    exp = Experiment.load(EXPERIMENTS / "latency_skill_haiku.toml")
+    report = expected_meta(exp, Arm("a", None), "no_fault_control")
+    neutral = expected_meta(exp, Arm("b", None, prompt="neutral"), "no_fault_control")
+    assert report["prompt_template_digest"] != neutral["prompt_template_digest"]
+    text = Scenario.load("no_fault_control").prompt("t0", "t1", "neutral")
+    assert "slow" not in text and "whether the traces show a performance problem" in text
+    bad = tmp_path / "bad.toml"
+    bad.write_text((EXPERIMENTS / "latency_skill_haiku.toml").read_text().replace(
+        'name = "A_stock"', 'name = "A_stock"\nprompt = "leading"'))
+    with pytest.raises(ValueError):
+        Experiment.load(bad)

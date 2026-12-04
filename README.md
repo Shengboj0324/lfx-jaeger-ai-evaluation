@@ -120,7 +120,21 @@ The reports are [`tool_skill_opus`](results/tool_skill_opus/report.md) and [`too
 
 **Computed views cost more bytes.** The analytical surface returned 5–8 kB more tool output per run for both models. Haiku's invalid calls fell from 10.1% to 1.0% on it, because they are almost all SQL errors in `find_traces` and `find_spans`.
 
-**No run passed the no-fault control (0/120).** Both models named `mysql / SQL SELECT` as the cause. This is the same verdict they give on `slow_db_query`, where the query takes 1.5 s instead of 0.3 s. A PASS on `slow_db_query` therefore does not show that the injected delay was detected. Every prompt states that users reported slowness, and the traces have no baseline, so this result cannot separate a hallucinated cause from accepting the prompt's premise ([methodology §8.5](docs/methodology.md#85-the-control)).
+**No run passed the no-fault control (0/120).** Both models named `mysql / SQL SELECT` as the cause, the same verdict they give on `slow_db_query`, where the query takes 1.5 s instead of 0.3 s. The prompt states that users reported slowness, so a follow-up experiment removed that premise.
+
+### The prompt's premise
+
+The follow-up ran 120 runs: the report prompt against a neutral one (*determine whether the traces show a performance problem*), on `no_fault_control` and `slow_db_query`, with all tools and the built-in skills. It cost $8.82 on Opus and $0.29 on Haiku ([methodology §9](docs/methodology.md#9-the-prompts-premise)).
+
+| PASS, report → neutral prompt | `no_fault_control` | `slow_db_query` |
+|---|---|---|
+| Opus | 0/15 → **15/15**, p = 1.3 × 10⁻⁸ | 15/15 → 14/15 |
+| Haiku | 0/15 → 0/15 | 15/15 → 15/15 |
+
+- **Opus's failures came from the prompt.** Asked neutrally, it answers `no_anomaly` on every control run, and still finds the 1.5 s query when it is there.
+- **Haiku invents a cause either way.** It answers *Yes, there is a performance problem* about the same 0.5 s requests.
+
+So the control measures the model only when the task is posed neutrally. Under a premise, it measures whether the agent will contradict the user.
 
 ### Recommended configuration
 
@@ -129,6 +143,7 @@ These recommendations come from this dataset only: one application, three fault 
 - **Keep `get_span_details` reachable.** The computed views drop span events. A weaker model needs the event to name contention.
 - **Write skills as steps that name tools.** For a model that reads them, this costs less and gives the same accuracy.
 - **List installed skills in the server instructions.** Haiku followed the catalog link to an installation skill in 1 of 500 runs across both experiments, so skill content cannot affect it.
+- **Pose evaluation tasks neutrally.** A prompt that asserts the symptom turned a correct `no_anomaly` from Opus into a named cause in 15 of 15 runs.
 - **Make SQL errors cheaper.** Haiku's invalid calls are mostly guessed column names. The error messages already recover them, but each one costs a turn.
 
 ### Trajectories as traces
@@ -234,7 +249,7 @@ The project description ([jaegertracing/jaeger#9135](https://github.com/jaegertr
 
 | Project outcome | What this repository has |
 |---|---|
-| 5–10 deterministic fault scenarios | 3 fault types (DB lock, route worker pool, slow query) plus a no-fault control, in 7 scenarios; three are transforms of another capture |
+| 5–10 deterministic fault scenarios | 3 fault types (DB lock, route worker pool, slow query) plus a no-fault control, in 7 scenarios; three are transforms of another capture. The control is validated with a neutral prompt |
 | Variations of MCP tool shapes and skill narratives | 2 tool surfaces × 2 skill styles, 840 runs on two models |
 | An open-source evaluation framework | A purpose-built Python harness; runs export as OTLP traces with OpenInference attributes, which LLM evaluation tools ingest |
 | A recommended assistant configuration | Four recommendations from this dataset (above), led by the tool-surface effect on the weaker model |
@@ -245,6 +260,6 @@ The project description ([jaegertracing/jaeger#9135](https://github.com/jaegertr
 - The scripted agent validates the measurement pipeline only. The model results cover two Claude models at medium effort, one prompt and one scenario capture each. The finding that Haiku never opens the skill also depends on how the built-in catalog is worded at the pinned commit.
 - Free-text reasoning is not graded, and Grounded PASS checks citations, not causal support. A correct label citing the slow span passes without the lock marker having been retrieved.
 - The 320 committed runs predate the stored manifest, prompt-template and output-token fingerprints. Their inputs were checked against git history ([methodology §7.5](docs/methodology.md#75-provenance-of-the-committed-runs)); running the experiment again re-collects them instead of reusing them.
-- The no-fault control's prompt states that users reported slowness. Its 0/120 cannot separate inventing a cause from answering the premise; a premise-free prompt or a baseline window is needed for that.
+- The no-fault control has no baseline window in the traces. With the neutral prompt Opus judges 0.5 s requests as normal from their uniformity alone; a scenario with a before-and-after window would test detection of a change.
 - The tool-surface arms remove tools in the harness. Jaeger itself serves all ten, so the result describes which tools an agent needs, not a configuration Jaeger offers today.
 - The HotROD mutex is a well-known example. The obfuscated variant and the route-pool scenario (where the textbook answer is wrong) exist to detect recall, but cannot rule it out.

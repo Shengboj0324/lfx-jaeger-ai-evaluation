@@ -85,7 +85,7 @@ Both faults above are contention. A third capture separates the two mechanism cl
 
 All eight SELECTs overlap and none carries a lock event, so the durations are flat, not a staircase. The locus is `mysql / SQL SELECT` and the mechanism is `slow_dependency`. The decoy is the textbook HotROD answer, `resource_contention`. The evidence spans are the eight slow SELECTs.
 
-`no_fault_control` is the counterfactual of `slow_dependency`: the same load with nothing injected. It has no locus, so only the mechanism class is scored, and the accepted classes are `no_anomaly` and `insufficient_evidence`. The default 0.3 s SELECT is still the largest span, about half of each request, so the scenario measures whether an agent attributes slowness to a cause when the traces contain no anomaly. The user prompt is the same for every scenario and states that users reported the requests as slow; §8.5 discusses what this means for the result.
+`no_fault_control` is the counterfactual of `slow_dependency`: the same load with nothing injected. It has no locus, so only the mechanism class is scored, and the accepted classes are `no_anomaly` and `insufficient_evidence`. The default 0.3 s SELECT is still the largest span, about half of each request, so the scenario measures whether an agent attributes slowness to a cause when the traces contain no anomaly. The user prompt of §1–§8 states that users reported the requests as slow; §8.5 and §9 test what this does to the result.
 
 At run time the traces are shifted so the newest span ends one minute before "now". This keeps every relative timing and lets the agent use the `now() - '…'` bounds the SQL dialect expects.
 
@@ -188,7 +188,7 @@ All resampling is seeded, so a report regenerates byte for byte from the committ
 - **Memorised answers.** The HotROD mutex is a well-known demo. The obfuscated variant, and the route-pool scenario (where the textbook answer is wrong), separate trace reading from recall.
 - **Logs as evidence.** The lock message is a span event, which is trace data but close to a log. The ablated variant shows what remains without it.
 - **Reminder.** The single reminder to submit a verdict is the same for every arm and is recorded in the transcript.
-- **A premise in the prompt.** Every prompt states that users reported the requests as slow. The traces hold no baseline, so on `no_fault_control` the agent can only reject that premise by recognising that nothing in the traces is anomalous (§8.5).
+- **A premise in the prompt.** The prompt of §1–§8 states that users reported the requests as slow. The traces hold no baseline, so on `no_fault_control` the agent can only reject that premise by recognising that nothing in the traces is anomalous. §9 measures this effect directly.
 - **Moving target.** The tool surface changes often upstream. Every run records the Jaeger commit, the MCP protocol version, the tool names, and digests of the scenario and skills.
 
 ## 6. Pilot
@@ -372,7 +372,7 @@ That 0/120 has two readings, and this design cannot separate them:
 - The agent accepts the premise in the prompt and attributes the reported slowness to the largest span. This is a hallucinated cause.
 - Without a baseline, the largest span of a 0.5 s request is a reasonable answer to *where was the time spent*, which the prompt also asks.
 
-A control that separates them needs either a prompt with no premise ("check whether these requests are slow") or a baseline window in the same scenario, so that *no change* is observable. Changing the label after seeing the results would make the scenario fit the answers, so it is reported here as labelled.
+Changing the label after seeing the results would make the scenario fit the answers, so it is reported as labelled. §9 separates the two readings with a prompt that has no premise.
 
 ### 8.6 Trajectories as OpenTelemetry traces
 
@@ -385,3 +385,35 @@ To check the export, the 840 runs of this experiment were posted line by line to
 - an attribute search for `eval.passed = false` and `jaeger_eval.scenario = no_fault_control` returned exactly the 120 control runs.
 
 A single-document export would have been 24 MB for Haiku, above the 20 MiB default request limit of an OTLP/HTTP receiver.
+
+## 9. The prompt's premise
+
+§8.5 left one question open: does an agent name a cause on `no_fault_control` because the traces mislead it, or because the prompt says users reported slowness? This experiment varies only the prompt.
+
+### 9.1 Design
+
+| Arm | User prompt |
+|---|---|
+| `A_report_prompt` | the prompt of §1–§8: *Users report that … requests … were slow … find where the request time was spent and why* |
+| `B_neutral_prompt` | *Review the … requests … determine whether the traces show a performance problem. If they do, find where the request time was spent and why; if they do not, say so* |
+
+Both arms use the full tool surface and the built-in skills only, the configuration Jaeger ships. The scenarios are `no_fault_control` and its positive counterpart `slow_db_query`. A prompt that only pushes every answer towards `no_anomaly` would show up as a drop on `slow_db_query`. Each cell ran 15 times on `claude-opus-5-5` and `claude-haiku-5-5` at medium effort, with seed 2029. The prompt template is part of each run's fingerprint (§7.5), so the two arms can never share runs. The reports are [`prompt_premise_opus`](../results/prompt_premise_opus/report.md) ($8.82) and [`prompt_premise_haiku`](../results/prompt_premise_haiku/report.md) ($0.29).
+
+### 9.2 Results
+
+| Model | Scenario | Report prompt | Neutral prompt | Difference (95% CI) | Fisher $p$ |
+|---|---|---|---|---|---|
+| Opus | `no_fault_control` | 0/15 | **15/15** | +100 pp [+71, +100] | 1.3 × 10⁻⁸ |
+| Opus | `slow_db_query` | 15/15 | 14/15 | −7 pp [−30, +14] | 1 |
+| Haiku | `no_fault_control` | 0/15 | 0/15 | +0 pp [−20, +20] | 1 |
+| Haiku | `slow_db_query` | 15/15 | 15/15 | +0 pp [−20, +20] | 1 |
+
+**Opus's control failures were caused by the premise.** With the neutral prompt, all 15 Opus verdicts on the control are `no_anomaly`. One verdict reads: *all 8 GET /dispatch traces are 0.48–0.62 s, with no outliers … so there is no sign of a performance problem*. On `slow_db_query` it still found the 1.5 s query in 14 of 15 runs. The one miss named the right locus with `resource_contention`. Opus therefore separates the two captures once the prompt allows that answer. Under the report prompt it gives the same verdict for both, which accounts for the 0/120 of §8.5.
+
+**Haiku names a cause either way.** 14 of 15 neutral-prompt verdicts on the control name `mysql / SQL SELECT`, `slow_dependency`, and the other names `driver`. Several begin by asserting the problem, for example *Yes, there is a performance problem: all 8 GET /dispatch requests in the window took about 479–619 ms*. For Haiku, the 0/120 of §8.5 is a hallucinated cause, not an artefact of the prompt.
+
+The neutral prompt also made the control runs shorter: −3 median tool calls for Opus [−4, −1] and −1 for Haiku [−3, +0].
+
+### 9.3 Consequence for the scenarios
+
+`no_fault_control` measures a model property only under a prompt that allows a no-fault answer. Under the report prompt it measures whether the agent will contradict the user, and neither model does. An evaluation suite that includes negative controls should pose the task neutrally. Otherwise a capable model scores as if it hallucinates.
