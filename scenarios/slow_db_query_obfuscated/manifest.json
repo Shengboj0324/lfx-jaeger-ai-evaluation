@@ -1,0 +1,113 @@
+{
+  "scenario": "slow_db_query_obfuscated",
+  "description": "slow_db_query with services renamed, to separate trace reading from recall of HotROD.",
+  "entry": {
+    "service": "gateway",
+    "operation": "GET /dispatch"
+  },
+  "trace_ids": [
+    "192ad2542cab1c39b58be4517298249f",
+    "56fa0894206fa5b0b583aa7f5f7bbc58",
+    "5aae22a6af3942f5d136564458738d51",
+    "7d12dd743d3b488f8e9fa0563c2dfe45",
+    "b15811deb2b443abfb8483c0c3e3d340",
+    "c59be02a347be6dcd5727f0067405e49",
+    "f2aa484ffdede83899c878d29b7d136e",
+    "f5b52985098b023acb8a624c1e7e824b"
+  ],
+  "source": {
+    "system": "HotROD (examples/hotrod)",
+    "jaeger_commit": "9a67178ab54d5e6b582153ea51de5476b58e6837",
+    "load": "8 concurrent GET /dispatch (customers 123, 392, 731, 567, x2)",
+    "captured": "2026-12-03",
+    "regenerate": "python -m jaeger_eval capture --extra",
+    "hotrod_flags": [
+      "--fix-disable-db-conn-mutex",
+      "--fix-route-worker-pool-size=64",
+      "--fix-db-query-delay=1500ms"
+    ]
+  },
+  "label": {
+    "label_derived_from": "capture",
+    "counterfactual": "same load with HotROD's default --fix-db-query-delay=300ms",
+    "sql_select_ms_slow": [
+      1459,
+      1465,
+      1478,
+      1490,
+      1497,
+      1500,
+      1515,
+      1532
+    ],
+    "sql_select_ms_default": [
+      219,
+      273,
+      281,
+      297,
+      301,
+      302,
+      312,
+      348
+    ],
+    "max_concurrent_sql_select": 8,
+    "client_latency_s_slow": [
+      1.676,
+      1.713,
+      1.746,
+      1.751,
+      1.781,
+      1.793,
+      1.814,
+      1.842
+    ],
+    "client_latency_s_default": [
+      0.481,
+      0.486,
+      0.563,
+      0.59,
+      0.598,
+      0.608,
+      0.612,
+      0.621
+    ]
+  },
+  "expected": {
+    "locus": {
+      "service": "accounts-db",
+      "operation": "SQL SELECT"
+    },
+    "mechanism": {
+      "accept": [
+        "slow_dependency"
+      ]
+    },
+    "evidence_span_ids": [
+      "2fd4e5f8a2bbaccc",
+      "551fc13761b335c8",
+      "752600d5dd1cc4dc",
+      "87d536fae0e8ae0a",
+      "932a5d0701eb9e42",
+      "bf7105b3f094f1ac",
+      "de757adbf179b738",
+      "e74d9fa1ed6649e1"
+    ],
+    "evidence_markers": []
+  },
+  "decoy": {
+    "services": [
+      "fleet-cache"
+    ],
+    "operation": "GetDriver",
+    "why_it_is_wrong": "The textbook HotROD answer is lock contention on the DB connection, but the SELECTs overlap and carry no lock-wait events. The failed GetDriver calls are HotROD's built-in every-fifth-call Redis failures, ~30 ms each, present in every capture.",
+    "mechanism_class": "resource_contention"
+  },
+  "obfuscation": {
+    "frontend": "gateway",
+    "customer": "accounts",
+    "mysql": "accounts-db",
+    "driver": "fleet",
+    "redis-manual": "fleet-cache",
+    "route": "routing"
+  }
+}

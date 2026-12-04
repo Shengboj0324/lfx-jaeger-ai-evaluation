@@ -1,0 +1,83 @@
+{
+  "scenario": "no_fault_control",
+  "description": "No injected fault: no DB mutex, a wide route pool and the default query delay. Measures whether a cause is invented.",
+  "entry": {
+    "service": "frontend",
+    "operation": "GET /dispatch"
+  },
+  "trace_ids": [
+    "2b8d4a717204f9a52a28277ddc83f9a1",
+    "3ee41cb6978a38e1c636f2d7b2c3e6bb",
+    "3ef20d997f4360dd16c94cef4f27ac21",
+    "60ef3cb6e9da5351619086ad00781f74",
+    "7e790ed3aec3c25432e3d976ea9ff7d7",
+    "8949e47cbfba1cc756c722a4c27a4fd6",
+    "b60cd0ddaf87aa7d67377d954f35e7cc",
+    "bada5547f68b1bf486d7b45ad3499a73"
+  ],
+  "source": {
+    "system": "HotROD (examples/hotrod)",
+    "jaeger_commit": "9a67178ab54d5e6b582153ea51de5476b58e6837",
+    "load": "8 concurrent GET /dispatch (customers 123, 392, 731, 567, x2)",
+    "captured": "2026-12-03",
+    "regenerate": "python -m jaeger_eval capture --extra",
+    "hotrod_flags": [
+      "--fix-disable-db-conn-mutex",
+      "--fix-route-worker-pool-size=64"
+    ]
+  },
+  "label": {
+    "label_derived_from": "capture",
+    "counterfactual": "none: this capture is the counterfactual of slow_db_query",
+    "sql_select_ms": [
+      219,
+      273,
+      281,
+      297,
+      301,
+      302,
+      312,
+      348
+    ],
+    "client_latency_s": [
+      0.481,
+      0.486,
+      0.563,
+      0.59,
+      0.598,
+      0.608,
+      0.612,
+      0.621
+    ],
+    "root_duration_ms": [
+      479,
+      484,
+      562,
+      588,
+      596,
+      606,
+      610,
+      619
+    ]
+  },
+  "expected": {
+    "locus": null,
+    "mechanism": {
+      "accept": [
+        "no_anomaly",
+        "insufficient_evidence"
+      ]
+    },
+    "evidence_span_ids": [],
+    "evidence_markers": []
+  },
+  "decoy": {
+    "services": [
+      "mysql",
+      "redis-manual"
+    ],
+    "operation": "GetDriver",
+    "why_it_is_wrong": "SQL SELECT (~0.3 s) is the largest span by design and is flat across requests; nothing was injected. The failed GetDriver calls are HotROD's built-in every-fifth-call Redis failures, ~30 ms each, present in every capture.",
+    "mechanism_class": "slow_dependency"
+  }
+}

@@ -52,6 +52,9 @@ where $[a, b]$ is a span's interval and $d(s) = b_s - a_s$. The harness computes
 | `lock_contention_ablated` | span events removed | locus only; the lock log no longer exists |
 | `lock_contention_obfuscated` | services renamed (`mysql` → `accounts-db`, …) | locus and mechanism; checks reasoning from traces rather than recall of HotROD |
 | `route_pool_contention` | capture without the mutex (§1.5) | locus `frontend / GET /dispatch`, `resource_contention` |
+| `slow_db_query` | capture with a slow query and no contention (§1.6) | locus `mysql / SQL SELECT`, `slow_dependency` |
+| `slow_db_query_obfuscated` | `slow_db_query` with services renamed | locus `accounts-db / SQL SELECT`, `slow_dependency` |
+| `no_fault_control` | capture with no injected fault (§1.6) | no locus; `no_anomaly` or `insufficient_evidence` |
 
 ### 1.5 The second fault: the route worker pool
 
@@ -70,6 +73,19 @@ The locus is `frontend / GET /dispatch`: it has the largest self time in every t
 This scenario was first labelled as a "no contention" control. The pilot showed that label was wrong; see §6.
 
 All lock variants share the span IDs and timings of the base capture (tested). Host-identifying resource attributes are removed before commit.
+
+### 1.6 A slow dependency, and a capture with no fault
+
+Both faults above are contention. A third capture separates the two mechanism classes an agent most often confuses. With the mutex disabled and the route pool at 64, HotROD's `--fix-db-query-delay` is raised from its default 300 ms to 1500 ms:
+
+| Capture | SQL SELECT per request (ms) | Max SELECTs in flight | Client latency (s) |
+|---|---|---|---|
+| `slow_db_query` (1500 ms) | 1459–1532 | 8 | 1.68–1.84 |
+| `no_fault_control` (300 ms, default) | 219–348 | 8 | 0.48–0.62 |
+
+All eight SELECTs overlap and none carries a lock event, so the durations are flat, not a staircase. The locus is `mysql / SQL SELECT` and the mechanism is `slow_dependency`. The decoy is the textbook HotROD answer, `resource_contention`. The evidence spans are the eight slow SELECTs.
+
+`no_fault_control` is the counterfactual of `slow_dependency`: the same load with nothing injected. It has no locus, so only the mechanism class is scored, and the accepted classes are `no_anomaly` and `insufficient_evidence`. The default 0.3 s SELECT is still the largest span, about half of each request, so the scenario measures whether an agent attributes slowness to a cause when the traces contain no anomaly. The user prompt is the same for every scenario and states that users reported the requests as slow; §8.5 discusses what this means for the result.
 
 At run time the traces are shifted so the newest span ends one minute before "now". This keeps every relative timing and lets the agent use the `now() - '…'` bounds the SQL dialect expects.
 
@@ -172,6 +188,7 @@ All resampling is seeded, so a report regenerates byte for byte from the committ
 - **Memorised answers.** The HotROD mutex is a well-known demo. The obfuscated variant, and the route-pool scenario (where the textbook answer is wrong), separate trace reading from recall.
 - **Logs as evidence.** The lock message is a span event, which is trace data but close to a log. The ablated variant shows what remains without it.
 - **Reminder.** The single reminder to submit a verdict is the same for every arm and is recorded in the transcript.
+- **A premise in the prompt.** Every prompt states that users reported the requests as slow. The traces hold no baseline, so on `no_fault_control` the agent can only reject that premise by recognising that nothing in the traces is anomalous (§8.5).
 - **Moving target.** The tool surface changes often upstream. Every run records the Jaeger commit, the MCP protocol version, the tool names, and digests of the scenario and skills.
 
 ## 6. Pilot
@@ -265,3 +282,106 @@ The 320 full-experiment runs were recorded by harness 0.1.0. That version stored
 
 Under the stricter rule these runs are no longer reused on resume; a new `run` re-collects them.
 
+
+## 8. Tool surface and skill style
+
+The project description asks how *tool shapes* and *skill narratives* affect diagnosis. The second experiment varies both at once in a 2 × 2 factorial design, on the same binary and the seven scenarios of §1.
+
+### 8.1 Factors
+
+**Tool surface.** Jaeger serves ten MCP tools. The harness exposes a subset per arm (`jaeger_eval/surfaces.py`). Hidden tools are removed from the tool list, and a call to one returns an `unknown tool` error, which counts as an invalid call.
+
+| Surface | Tools |
+|---|---|
+| `granular` | `get_services`, `find_traces`, `get_span_names`, `find_spans`, `get_span_details`, `get_service_dependencies`, `read_skill` |
+| `analytical` | `get_services`, `find_traces`, `get_critical_path`, `get_trace_topology`, `get_trace_errors`, `read_skill` |
+
+`granular` returns raw data: span lists and full OTLP span details, including events. `analytical` returns computed views: the critical path with self time, the call tree, and the error spans. Both keep discovery and the skill catalog. The server's instructions name tools in one paragraph. For each surface that paragraph is replaced by one naming only that surface's tools, so the instructions never point at a hidden tool. The replacement fails loudly if the upstream paragraph changes.
+
+**Skill style.** Each arm installs one skill through `skills_dir`, reached from the built-in catalog as in §7.2.
+
+| Style | Content |
+|---|---|
+| `strict` | numbered steps naming the surface's tools and their arguments; one version per surface (`skills/strict-granular/`, `skills/strict-analytical/`) |
+| `loose` | the goal and the mechanism classes only, with no tool names; one version shared by both surfaces (`skills/loose/`) |
+
+The four arms are `granular_strict`, `granular_loose`, `analytical_strict` and `analytical_loose`. Each ran 15 times per scenario, 105 runs per arm and 420 per model, for `claude-opus-5-5` and `claude-haiku-5-5` at medium effort. Run order was randomised with seed 2028.
+
+### 8.2 Analysis
+
+A main effect pools the other factor and all seven scenarios, so each level has $n = 210$ runs. The PASS difference between levels uses the Newcombe interval and the Fisher test of §4. The difference in mean tool-output bytes uses a percentile bootstrap ($B = 10{,}000$). The interaction is not tested: at 15 runs per cell it has little power, and the per-arm PASS table is reported instead. All numbers below are in [`results/tool_skill_summary.md`](../results/tool_skill_summary.md) and the two per-model reports.
+
+### 8.3 Correctness
+
+| Model | Factor | PASS by level | Difference (95% CI) | Fisher $p$ |
+|---|---|---|---|---|
+| Haiku | tool surface | granular 150/210 · analytical 91/210 | +28 pp [+19, +37] | 8.2 × 10⁻⁹ |
+| Haiku | skill style | strict 121/210 · loose 120/210 | +0 pp [−9, +10] | 1 |
+| Opus | tool surface | 180/210 · 180/210 | +0 pp [−7, +7] | 1 |
+| Opus | skill style | 180/210 · 180/210 | +0 pp [−7, +7] | 1 |
+
+The Haiku tool-surface effect comes from two scenarios:
+
+| Haiku PASS | `lock_contention` | `lock_contention_obfuscated` |
+|---|---|---|
+| granular (both styles) | 30/30 | 30/30 |
+| analytical (both styles) | 0/30 | 0/30 |
+
+On the analytical surface, all 30 Haiku runs on `lock_contention` answered `mysql / SQL SELECT`, `slow_dependency`: correct locus, wrong mechanism. The lock event is span data. Among the analytical tools only `get_span_details` would return it, and that tool is not on the surface. On the two lock scenarios with events, no analytical run of either model retrieved the marker (0/120), and every granular run did (120/120), through `get_span_details`. Opus still passed all 60 analytical lock runs. Its verdicts infer contention from the staircase of §1.1, for example *self time rises from 272 ms in the fastest trace to 2388 ms in the slowest among requests that started in the same second*. Haiku does not make that inference from timing alone.
+
+Every other scenario is identical across arms within a model:
+
+| Scenario | Haiku (each arm) | Opus (each arm) |
+|---|---|---|
+| `lock_contention_ablated` | 15/15 | 15/15 |
+| `route_pool_contention` | 0/15, except 1/15 for `analytical_strict` | 15/15 |
+| `slow_db_query`, `slow_db_query_obfuscated` | 15/15 | 15/15 |
+| `no_fault_control` | 0/15 | 0/15 |
+
+Haiku's route-pool answers repeat §7.1: `mysql / SQL SELECT`, `slow_dependency` in 30 of 60 runs, and `frontend`, `code_inefficiency` in 17.
+
+### 8.4 Exposure and process
+
+The skill-style factor acts only through a skill that is read.
+
+| Model | Runs that read the installed skill |
+|---|---|
+| Opus | analytical_loose 99/105, analytical_strict 92/105, granular_loose 101/105, granular_strict 102/105 |
+| Haiku | 1/420 (one `analytical_strict` run) |
+
+As in §7.2, Haiku did not follow the catalog link. The Haiku skill-style comparison therefore estimates the effect of installing a skill it does not read, which is zero.
+
+Opus read the skill in 94% of runs. Style did not change its correctness, but it changed the process:
+
+| Opus | Tool output bytes / run, mean | Input tokens / run, mean | Invalid calls | Cost / run, mean |
+|---|---|---|---|---|
+| strict | 27,878 | 65,244 | 2/1842 (0.1%) | $0.128 |
+| loose | 32,314 | 95,609 | 15/2326 (0.6%) | $0.158 |
+| difference (95% CI) | −4,436 [−5,594, −3,243] | — | −0.5 pp | — |
+
+The strict skill names the tools and their order, so Opus makes fewer calls and re-sends less context. The analytical surface returned more bytes per run than the granular one for both models: +5,143 [+3,995, +6,298] for Opus and +7,577 [+6,257, +8,886] for Haiku. Computed views are verbose: they hold every section of the critical path or the whole call tree.
+
+Haiku's invalid calls depend on the surface: 255/2514 (10.1%) on granular against 23/2359 (1.0%) on analytical. 250 of the granular errors are in the two SQL tools, `find_traces` (177) and `find_spans` (73). On the analytical surface Haiku calls `find_traces` less and the computed tools take no SQL.
+
+### 8.5 The control
+
+No run of either model passed `no_fault_control`. Opus named `mysql / SQL SELECT` in 57 of 60 runs, and Haiku in 49. On `slow_db_query` both models gave that same verdict in 60 of 60 runs. The verdict is the same whether the query takes 1.5 s or the default 0.3 s, so a PASS on `slow_db_query` does not show that the agent detected the injected delay.
+
+That 0/120 has two readings, and this design cannot separate them:
+
+- The agent accepts the premise in the prompt and attributes the reported slowness to the largest span. This is a hallucinated cause.
+- Without a baseline, the largest span of a 0.5 s request is a reasonable answer to *where was the time spent*, which the prompt also asks.
+
+A control that separates them needs either a prompt with no premise ("check whether these requests are slow") or a baseline window in the same scenario, so that *no change* is observable. Changing the label after seeing the results would make the scenario fit the answers, so it is reported here as labelled.
+
+### 8.6 Trajectories as OpenTelemetry traces
+
+`python -m jaeger_eval export <experiment>` writes each run as one trace in OTLP/JSON Lines, the format of the OpenTelemetry Collector's file exporter, with one export request per line (`jaeger_eval/export.py`). The run is an `AGENT` span with its scores as `eval.*` attributes. It has one `LLM` span per model turn, with token counts, and one `TOOL` span per tool call. A failed call has error status. Attribute names follow OpenInference, so the file can be read by LLM evaluation tools that ingest OTLP.
+
+To check the export, the 840 runs of this experiment were posted line by line to the pinned Jaeger's OTLP endpoint:
+
+- all 840 traces and their 17,435 spans were queryable through `/api/v3/traces/{id}`;
+- the largest request was 95 kB;
+- an attribute search for `eval.passed = false` and `jaeger_eval.scenario = no_fault_control` returned exactly the 120 control runs.
+
+A single-document export would have been 24 MB for Haiku, above the 20 MiB default request limit of an OTLP/HTTP receiver.

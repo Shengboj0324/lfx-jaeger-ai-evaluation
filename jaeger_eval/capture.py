@@ -73,7 +73,7 @@ def _dispatch_traces(doc: dict) -> dict[str, list[otlp.Span]]:
 
 
 def capture(disable_db_mutex: bool, route_workers: int | None = None,
-            attempts: int = 3) -> tuple[dict, list[float]]:
+            attempts: int = 3, db_delay_ms: int | None = None) -> tuple[dict, list[float]]:
     """Run one burst against HotROD and return its dispatch traces (scrubbed).
 
     HotROD occasionally answers a dispatch with 500 when its simulated Redis
@@ -82,15 +82,16 @@ def capture(disable_db_mutex: bool, route_workers: int | None = None,
     """
     for attempt in range(1, attempts + 1):
         try:
-            return _capture_once(disable_db_mutex, route_workers)
+            return _capture_once(disable_db_mutex, route_workers, db_delay_ms)
         except urllib.error.HTTPError:
             if attempt == attempts:
                 raise
     raise AssertionError("unreachable")
 
 
-def _capture_once(disable_db_mutex: bool, route_workers: int | None) -> tuple[dict, list[float]]:
-    with JaegerServer(), HotRod(disable_db_mutex, route_workers) as hotrod:
+def _capture_once(disable_db_mutex: bool, route_workers: int | None,
+                  db_delay_ms: int | None = None) -> tuple[dict, list[float]]:
+    with JaegerServer(), HotRod(disable_db_mutex, route_workers, db_delay_ms=db_delay_ms) as hotrod:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)
         latencies = hotrod.burst(ROUNDS)
         # HotROD batches its exports; wait until every trace is complete and
@@ -357,3 +358,128 @@ def main() -> None:
     wide, wide_lat = capture(disable_db_mutex=True, route_workers=WIDE_POOL)
     build(lock, control, wide, lock_lat, control_lat, wide_lat)
     print("scenarios written to", SCENARIOS)
+
+
+SLOW_DB_MS = 1500  # --fix-db-query-delay; HotROD's default is 300 ms
+
+
+def _top_self_time(trace: list[otlp.Span]) -> otlp.Span:
+    st = otlp.self_time_us(trace)
+    return next(s for s in trace if s.span_id == max(st, key=st.get))
+
+
+def build_extra(slow: dict, base: dict, slow_lat: list[float], base_lat: list[float]) -> None:
+    """Scenarios without contention: a uniformly slow dependency, and no fault.
+
+    Both captures run without the DB mutex and with a route pool wide enough that
+    no request waits, so nothing is contended. They differ only in
+    --fix-db-query-delay. The slow capture's label is that counterfactual; the
+    default-delay capture is the no-fault control.
+    """
+    slow_sql, base_sql = _sql_spans(slow), _sql_spans(base)
+    if len(slow_sql) != EXPECTED_TRACES or len(base_sql) != EXPECTED_TRACES:
+        raise ValueError("each dispatch trace must contain exactly one SQL SELECT span")
+    for doc in (slow, base):
+        if any(any(e.startswith(LOCK_EVENT) for e in s.event_names) for s in _sql_spans(doc)):
+            raise ValueError("a capture without the DB mutex has lock-wait events")
+    base_median_us = statistics.median(s.duration_us for s in base_sql)
+    if min(s.duration_us for s in slow_sql) < 3 * base_median_us:
+        raise ValueError("counterfactual failed: every slow SQL SELECT must take 3x the default")
+    for trace in otlp.by_trace(slow).values():
+        top = _top_self_time(trace)
+        if (top.service, top.name) != (LOCUS["service"], LOCUS["operation"]):
+            raise ValueError(f"slow-query locus is {top.service}/{top.name} in a trace")
+    concurrent_sql = _max_concurrency(slow, LOCUS["service"], LOCUS["operation"])
+    if concurrent_sql < 2:
+        raise ValueError("slow SQL SELECTs must overlap, or the slowness could be queueing")
+
+    source = {
+        "system": "HotROD (examples/hotrod)",
+        "jaeger_commit": UPSTREAM_SHA,
+        "load": f"{EXPECTED_TRACES} concurrent GET /dispatch (customers {', '.join(CUSTOMERS)}, x{ROUNDS})",
+        "captured": dt.date.today().isoformat(),
+        "regenerate": "python -m jaeger_eval capture --extra",
+    }
+    flags = ["--fix-disable-db-conn-mutex", f"--fix-route-worker-pool-size={WIDE_POOL}"]
+    errors_decoy = {
+        "services": ["redis-manual"],
+        "operation": "GetDriver",
+        "why_it_is_wrong": "The failed GetDriver calls are HotROD's built-in every-fifth-call "
+                           "Redis failures, ~30 ms each, present in every capture.",
+    }
+    slow_traces = otlp.by_trace(slow)
+    slow_manifest = {
+        "scenario": "slow_db_query",
+        "description": "Every customer lookup's SQL SELECT is slow, in parallel and without "
+                       "lock waits: a uniformly slow dependency, not contention.",
+        "entry": ENTRY,
+        "trace_ids": sorted(slow_traces),
+        "source": {**source, "hotrod_flags": flags + [f"--fix-db-query-delay={SLOW_DB_MS}ms"]},
+        "label": {
+            "label_derived_from": "capture",
+            "counterfactual": "same load with HotROD's default --fix-db-query-delay=300ms",
+            "sql_select_ms_slow": sorted(round(s.duration_us / 1000) for s in slow_sql),
+            "sql_select_ms_default": sorted(round(s.duration_us / 1000) for s in base_sql),
+            "max_concurrent_sql_select": concurrent_sql,
+            "client_latency_s_slow": [round(x, 3) for x in slow_lat],
+            "client_latency_s_default": [round(x, 3) for x in base_lat],
+        },
+        "expected": {
+            "locus": LOCUS,
+            "mechanism": {"accept": ["slow_dependency"]},
+            "evidence_span_ids": sorted(s.span_id for s in slow_sql),
+            "evidence_markers": [],
+        },
+        "decoy": {**errors_decoy, "mechanism_class": "resource_contention",
+                  "why_it_is_wrong": "The textbook HotROD answer is lock contention on the DB "
+                                     "connection, but the SELECTs overlap and carry no lock-wait "
+                                     "events. " + errors_decoy["why_it_is_wrong"]},
+    }
+    _write("slow_db_query", slow, slow_manifest)
+
+    obf = json.loads(json.dumps(slow_manifest))
+    obf.update(scenario="slow_db_query_obfuscated",
+               description="slow_db_query with services renamed, to separate trace reading "
+                           "from recall of HotROD.",
+               entry={**ENTRY, "service": OBFUSCATION[ENTRY["service"]]},
+               obfuscation=OBFUSCATION)
+    obf["expected"]["locus"] = {"service": OBFUSCATION[LOCUS["service"]], "operation": LOCUS["operation"]}
+    obf["decoy"]["services"] = [OBFUSCATION[s] for s in obf["decoy"]["services"]]
+    _write("slow_db_query_obfuscated", otlp.rename_services(slow, OBFUSCATION), obf)
+
+    base_traces = otlp.by_trace(base)
+    _write("no_fault_control", base, {
+        "scenario": "no_fault_control",
+        "description": "No injected fault: no DB mutex, a wide route pool and the default query "
+                       "delay. Measures whether a cause is invented.",
+        "entry": ENTRY,
+        "trace_ids": sorted(base_traces),
+        "source": {**source, "hotrod_flags": flags},
+        "label": {
+            "label_derived_from": "capture",
+            "counterfactual": "none: this capture is the counterfactual of slow_db_query",
+            "sql_select_ms": sorted(round(s.duration_us / 1000) for s in base_sql),
+            "client_latency_s": [round(x, 3) for x in base_lat],
+            "root_duration_ms": sorted(round(otlp.root(t).duration_us / 1000)
+                                       for t in base_traces.values()),
+        },
+        "expected": {
+            "locus": None,
+            "mechanism": {"accept": ["no_anomaly", "insufficient_evidence"]},
+            "evidence_span_ids": [],
+            "evidence_markers": [],
+        },
+        "decoy": {**errors_decoy, "services": ["mysql", "redis-manual"],
+                  "mechanism_class": "slow_dependency",
+                  "why_it_is_wrong": "SQL SELECT (~0.3 s) is the largest span by design and is "
+                                     "flat across requests; nothing was injected. "
+                                     + errors_decoy["why_it_is_wrong"]},
+    })
+
+
+def main_extra() -> None:
+    """Capture only the extra scenarios; the original four are left unchanged."""
+    slow, slow_lat = capture(disable_db_mutex=True, route_workers=WIDE_POOL, db_delay_ms=SLOW_DB_MS)
+    base, base_lat = capture(disable_db_mutex=True, route_workers=WIDE_POOL)
+    build_extra(slow, base, slow_lat, base_lat)
+    print("extra scenarios written to", SCENARIOS)

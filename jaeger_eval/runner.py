@@ -18,6 +18,7 @@ from .jaeger import JaegerServer
 from .mcp_session import ToolSession
 from .paths import RESULTS, ROOT, UPSTREAM_SHA
 from .scenario import Scenario
+from .surfaces import allowed, instructions
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Arm:
     name: str
     skills_dir: Path | None
     description: str = ""
+    tool_surface: str = "full"  # see surfaces.SURFACES
 
 
 @dataclass
@@ -46,7 +48,9 @@ class Experiment:
             max_turns=agent.pop("max_turns", 25), max_tokens=agent.pop("max_tokens", 16000),
             effort=agent.pop("effort", None), extra=agent)
         arms = [Arm(a["name"], ROOT / a["skills_dir"] if a.get("skills_dir") else None,
-                    a.get("description", "")) for a in cfg["arms"]]
+                    a.get("description", ""), a.get("tool_surface", "full")) for a in cfg["arms"]]
+        for arm in arms:
+            allowed(arm.tool_surface)  # reject an unknown surface before anything runs
         return cls(cfg["name"], cfg["runs_per_cell"], cfg["scenarios"], arms, settings,
                    cfg.get("seed", 0), cfg.get("pricing"))
 
@@ -122,7 +126,8 @@ def expected_meta(exp: Experiment, arm: Arm, scenario: str) -> dict:
             "jaeger_commit": UPSTREAM_SHA, "skills_digest": _dir_digest(arm.skills_dir),
             "scenario_digest": sc.digest, "manifest_digest": sc.manifest_digest,
             "system_template_digest": system_template_digest(),
-            "prompt_template_digest": prompt_template_digest()}
+            "prompt_template_digest": prompt_template_digest(),
+            "tool_surface": arm.tool_surface}
 
 
 async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path:
@@ -135,8 +140,9 @@ async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path
             doc, t0, t1 = scenario.prepared()
             jaeger.ingest(doc, scenario.trace_ids)
             before = jaeger.tool_call_counts()
-            async with ToolSession() as tools:
-                system = SYSTEM_PROMPT.format(server_instructions=tools.instructions)
+            async with ToolSession(allow=allowed(arm.tool_surface)) as tools:
+                system = SYSTEM_PROMPT.format(
+                    server_instructions=instructions(arm.tool_surface, tools.instructions))
                 prompt = scenario.prompt(t0, t1)
                 rec.write("meta", experiment=exp.name, arm=arm.name, scenario=scenario_name,
                           run=i, provider=exp.agent.provider, model=exp.agent.model,
@@ -145,6 +151,7 @@ async def run_one(exp: Experiment, arm: Arm, scenario_name: str, i: int) -> Path
                           manifest_digest=scenario.manifest_digest,
                           system_template_digest=system_template_digest(),
                           prompt_template_digest=prompt_template_digest(),
+                          tool_surface=arm.tool_surface,
                           agent_extra=exp.agent.extra, pricing=exp.pricing,
                           jaeger_commit=UPSTREAM_SHA,
                           harness_version=__version__, python=platform.python_version(),

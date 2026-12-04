@@ -1,0 +1,48 @@
+# which tool surface and which skill wording lead the agent to the cause?
+# 2x2: granular (data-fetching) vs analytical (computed views) tools, crossed with
+# strict (numbered steps naming tools) vs loose (goal only) latency skills.
+# Model, effort, turn limit and scenarios are fixed across arms.
+name = "tool_skill_haiku"
+runs_per_cell = 15
+seed = 2028
+scenarios = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated",
+             "route_pool_contention", "slow_db_query", "slow_db_query_obfuscated",
+             "no_fault_control"]
+
+[agent]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+effort = "medium"
+max_turns = 25
+max_tokens = 16000
+
+[[arms]]
+name = "granular_strict"
+tool_surface = "granular"
+skills_dir = "skills/strict-granular"
+description = "Data-fetching tools; latency skill as numbered steps for those tools"
+
+[[arms]]
+name = "granular_loose"
+tool_surface = "granular"
+skills_dir = "skills/loose"
+description = "Data-fetching tools; latency skill stating the goal only"
+
+[[arms]]
+name = "analytical_strict"
+tool_surface = "analytical"
+skills_dir = "skills/strict-analytical"
+description = "Computed-view tools; latency skill as numbered steps for those tools"
+
+[[arms]]
+name = "analytical_loose"
+tool_surface = "analytical"
+skills_dir = "skills/loose"
+description = "Computed-view tools; latency skill stating the goal only"
+
+[pricing]
+input = 0.10
+output = 0.50
+cache_read = 0.01
+cache_write = 0.125
+source = "Anthropic list prices for claude-haiku-5-5 (prompts up to 100K tokens) as of 2026-10-06; cache read 0.1x and write 1.25x input"

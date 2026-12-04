@@ -20,9 +20,10 @@ class HotRod:
     """Run `hotrod all`, exporting spans over OTLP/HTTP to the local Jaeger."""
 
     def __init__(self, disable_db_mutex: bool, route_workers: int | None = None,
-                 log_path: Path | None = None):
+                 log_path: Path | None = None, db_delay_ms: int | None = None):
         self.disable_db_mutex = disable_db_mutex
         self.route_workers = route_workers
+        self.db_delay_ms = db_delay_ms
         self.log_path = log_path
         self._proc: subprocess.Popen | None = None
 
@@ -33,6 +34,8 @@ class HotRod:
             args.append("--fix-disable-db-conn-mutex")
         if self.route_workers is not None:
             args.append(f"--fix-route-worker-pool-size={self.route_workers}")
+        if self.db_delay_ms is not None:
+            args.append(f"--fix-db-query-delay={self.db_delay_ms}ms")
         return args
 
     def __enter__(self) -> "HotRod":

@@ -179,6 +179,78 @@ def provenance(run_root: Path) -> str:
     return f"Manifest provenance: all {checked} runs match the current scenario manifests."
 
 
+def factors(arms: list[str]) -> tuple[list[str], list[str]] | None:
+    """Levels of a 2x2 design whose arms are named `<tool surface>_<skill style>`."""
+    parts = [a.split("_", 1) for a in arms]
+    if len(arms) != 4 or any(len(p) != 2 for p in parts):
+        return None
+    surfaces, styles = sorted({p[0] for p in parts}), sorted({p[1] for p in parts})
+    if len(surfaces) != 2 or len(styles) != 2:
+        return None
+    return surfaces, styles
+
+
+def _level_row(label: str, runs: list[RunScore]) -> list[str]:
+    calls = sum(r.mcp_calls for r in runs)
+    invalid = sum(r.invalid_calls for r in runs)
+    reached = [r.steps_to_locus_evidence for r in runs if r.steps_to_locus_evidence is not None]
+    labelled = [r for r in runs if r.evidence_labelled]
+    return [label, _pct(sum(r.passed for r in runs), len(runs)),
+            _pct(sum(r.grounded_pass for r in runs), len(runs)),
+            f"{invalid}/{calls} ({100 * invalid / calls:.1f}%)" if calls else "–",
+            f"{median(reached):.0f} ({len(labelled) - len(reached)}/{len(labelled)} never)"
+            if labelled and reached else "–",
+            _mean_ci([r.response_bytes for r in runs]),
+            _mean_ci([r.input_tokens for r in runs]) if any(r.input_tokens for r in runs) else "–"]
+
+
+def factorial_tables(scores: list[RunScore], surfaces: list[str], styles: list[str],
+                     scenarios: list[str]) -> list[str]:
+    """Main effects of the tool surface and the skill style, and PASS per arm and scenario.
+
+    The design is balanced (every arm runs every scenario equally often), so the
+    pooled main-effect comparisons do not mix scenarios differently between levels.
+    """
+    head = ["Level", "PASS (95% CI)", "Grounded PASS", "Invalid calls",
+            "Steps to locus evidence, median of runs that reached it",
+            "Tool output bytes / run, mean [95% CI]", "Input tokens / run, mean [95% CI]"]
+    rows = []
+    for i, levels in ((0, surfaces), (1, styles)):
+        for level in levels:
+            runs = [s for s in scores if s.arm.split("_", 1)[i] == level]
+            rows.append(_level_row(("tools: " if i == 0 else "skill: ") + level, runs))
+    md = _table(head, rows) + [""]
+
+    diff_head = ["Factor", "Comparison", "PASS difference (95% CI)", "Fisher p",
+                 "Δ mean tool output bytes (95% CI)", "Δ invalid-call rate"]
+    diff_rows = []
+    for i, (lo_level, hi_level), name in ((0, surfaces, "tool surface"), (1, styles, "skill style")):
+        a = [s for s in scores if s.arm.split("_", 1)[i] == lo_level]
+        b = [s for s in scores if s.arm.split("_", 1)[i] == hi_level]
+        ka, kb = sum(s.passed for s in a), sum(s.passed for s in b)
+        d, lo, hi = stats.newcombe_diff(ka, len(a), kb, len(b))
+        p = stats.fisher_exact(kb, len(b) - kb, ka, len(a) - ka)
+        ba, bb = [s.response_bytes for s in a], [s.response_bytes for s in b]
+        blo, bhi = stats.bootstrap_diff_ci(ba, bb, stat=mean)
+        rate = lambda runs: sum(s.invalid_calls for s in runs) / max(1, sum(s.mcp_calls for s in runs))
+        diff_rows.append([name, f"{hi_level} − {lo_level}",
+                          f"{100 * d:+.0f} pp [{100 * lo:+.0f}, {100 * hi:+.0f}]", f"{p:.3g}",
+                          f"{mean(bb) - mean(ba):+,.0f} [{blo:+,.0f}, {bhi:+,.0f}]",
+                          f"{100 * (rate(b) - rate(a)):+.1f} pp"])
+    md += _table(diff_head, diff_rows) + [""]
+
+    arms = [f"{su}_{st}" for su in surfaces for st in styles]
+    rows = []
+    for sc in scenarios:
+        row = [sc]
+        for arm in arms:
+            runs = [s for s in scores if s.scenario == sc and s.arm == arm]
+            row.append(f"{sum(r.passed for r in runs)}/{len(runs)}" if runs else "–")
+        rows.append(row)
+    md += _table(["Scenario", *[f"PASS {a}" for a in arms]], rows)
+    return md
+
+
 def write_report(out_dir: Path, title: str = "") -> Path:
     run_root = out_dir / "runs"
     scores = score_experiment(run_root, SCENARIOS)
@@ -223,7 +295,8 @@ def write_report(out_dir: Path, title: str = "") -> Path:
     for arm in arms:
         m = metas.get(arm, {})
         md.append(f"| {arm} | {m.get('skills_digest') or 'built-in only'} | "
-                  f"{m.get('tool_surface_bytes', '–')} | {m.get('instructions_bytes', '–')} |")
+                  f"{m.get('tool_surface', 'full')} ({m.get('tool_surface_bytes', '–')}) | "
+                  f"{m.get('instructions_bytes', '–')} |")
     md += ["", provenance(run_root), ""]
     md += ["## Outcomes", "",
            "Proportions show k/n (%, Wilson 95% interval). *PASS* scores the labels only. "
@@ -242,6 +315,14 @@ def write_report(out_dir: Path, title: str = "") -> Path:
         md += ["", "## Context usage", "",
                "Input tokens include cached prefix tokens, i.e. the full context sent each turn.", ""]
         md += token_table(scores, arms, scenarios)
+    design = factors(arms)
+    if design:
+        md += ["", "## Tool surface × skill style", "",
+               "Main effects pool the two levels of the other factor and every scenario; the "
+               "design is balanced. PASS difference with Newcombe's hybrid score interval and a "
+               "two-sided Fisher exact test; the byte difference with a bootstrap interval "
+               "(10,000 resamples).", ""]
+        md += factorial_tables(scores, *design, scenarios)
     if len(arms) == 2:
         md += ["", f"## {arms[1]} vs {arms[0]}", "",
                "PASS difference with Newcombe's hybrid score interval and two-sided Fisher exact "
@@ -308,5 +389,31 @@ def write_summary(names: list[str], results_root: Path, title: str) -> Path:
           "and a two-sided Fisher exact test.", "",
           *_table(head, rows), "", *totals, ""]
     out = results_root / "summary.md"
+    out.write_text("\n".join(md))
+    return out
+
+
+def write_factorial_summary(names: list[str], results_root: Path, title: str,
+                            out_name: str) -> Path:
+    """The tool surface x skill style tables of several experiments (models)."""
+    md = [f"# {title}", "",
+          "Arms are `<tool surface>_<skill style>`. `granular` exposes Jaeger's data-fetching "
+          "tools, `analytical` its computed views of a trace; both keep discovery and "
+          "`read_skill`. `strict` skills give numbered steps naming tools, `loose` skills give "
+          "the goal only. Main effects pool the other factor and every scenario.", ""]
+    for name in names:
+        run_root = results_root / name / "runs"
+        scores = score_experiment(run_root, SCENARIOS)
+        meta = next(iter(_metadata(run_root).values()))
+        arms = sorted({s.arm for s in scores})
+        design = factors(arms)
+        if not design:
+            raise ValueError(f"{name}: arms {arms} are not a 2x2 design")
+        scenarios = list(dict.fromkeys(s.scenario for s in sorted(scores, key=lambda s: s.scenario)))
+        spent = sum(s.cost_usd or 0 for s in scores)
+        md += [f"## {meta['model']} ({meta.get('effort') or 'default'} effort)", "",
+               f"{len(scores)} runs, ${spent:.2f}. Full report: [{name}]({name}/report.md).", ""]
+        md += factorial_tables(scores, *design, scenarios) + [""]
+    out = results_root / out_name
     out.write_text("\n".join(md))
     return out

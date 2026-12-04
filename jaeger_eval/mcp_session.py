@@ -28,8 +28,9 @@ class ToolResult:
 class ToolSession:
     """Async context manager exposing Jaeger's MCP tools to an agent loop."""
 
-    def __init__(self, url: str = MCP_URL):
+    def __init__(self, url: str = MCP_URL, allow: frozenset[str] | None = None):
         self.url = url
+        self.allow = allow  # tool names exposed to the agent; None exposes every tool
         self._stack = contextlib.AsyncExitStack()
         self.session: ClientSession | None = None
         self.tools: list[Any] = []
@@ -42,7 +43,8 @@ class ToolSession:
         init = await self.session.initialize()
         self.instructions = init.instructions or ""
         self.protocol_version = str(init.protocol_version)
-        self.tools = list((await self.session.list_tools()).tools)
+        self.tools = [t for t in (await self.session.list_tools()).tools
+                      if self.allow is None or t.name in self.allow]
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -62,6 +64,8 @@ class ToolSession:
 
     async def call(self, name: str, arguments: dict) -> ToolResult:
         start = time.monotonic()
+        if self.allow is not None and name not in self.allow:
+            return ToolResult(f"unknown tool: {name}", True, time.monotonic() - start)
         try:
             res = await self.session.call_tool(name, arguments)
         except Exception as exc:  # transport or protocol failure, not a tool error

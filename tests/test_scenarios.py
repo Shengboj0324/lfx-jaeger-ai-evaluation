@@ -7,7 +7,7 @@ from jaeger_eval.capture import LOCK_EVENT, OBFUSCATION
 from jaeger_eval.scenario import Scenario
 
 NAMES = ["lock_contention", "lock_contention_ablated", "lock_contention_obfuscated",
-         "route_pool_contention"]
+         "route_pool_contention", "slow_db_query", "slow_db_query_obfuscated", "no_fault_control"]
 
 
 @pytest.fixture(scope="module", params=NAMES)
@@ -77,6 +77,32 @@ def test_route_pool_scenario_has_no_lock_and_a_pool_counterfactual():
     parents = {s.parent_id for s in spans}
     longest_leaf = max((s for s in spans if s.span_id not in parents), key=lambda s: s.duration_us)
     assert (longest_leaf.service, longest_leaf.name) == ("mysql", "SQL SELECT")
+
+
+def test_slow_db_query_is_slow_but_not_contended():
+    sc = Scenario.load("slow_db_query")
+    control = Scenario.load("no_fault_control")
+    sql = [s for s in otlp.spans(sc.doc) if s.name == "SQL SELECT"]
+    base = [s for s in otlp.spans(control.doc) if s.name == "SQL SELECT"]
+    assert len(sql) == len(base) == 8
+    assert not any(e.startswith(LOCK_EVENT) for s in sql + base for e in s.event_names)
+    assert min(s.duration_us for s in sql) > 3 * max(s.duration_us for s in base)
+    # Uniformly slow, not a staircase: the slowest is within 10% of the fastest.
+    durations = sorted(s.duration_us for s in sql)
+    assert durations[-1] < 1.1 * durations[0]
+    assert sc.manifest["label"]["max_concurrent_sql_select"] == 8
+    assert sc.manifest["expected"]["mechanism"] == {"accept": ["slow_dependency"]}
+
+
+def test_no_fault_control_labels_no_cause():
+    sc = Scenario.load("no_fault_control")
+    assert sc.manifest["expected"]["locus"] is None
+    assert set(sc.manifest["expected"]["mechanism"]["accept"]) == {"no_anomaly",
+                                                                   "insufficient_evidence"}
+    assert sc.manifest["source"]["hotrod_flags"] == ["--fix-disable-db-conn-mutex",
+                                                     "--fix-route-worker-pool-size=64"]
+    roots = [otlp.root(t).duration_us for t in otlp.by_trace(sc.doc).values()]
+    assert max(roots) < 2 * min(roots), "no request stands out"
 
 
 def test_prepared_window_covers_shifted_traces():
